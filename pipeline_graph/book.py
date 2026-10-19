@@ -2072,7 +2072,12 @@ def _semantic_handler(*, allow_missing_audit: bool) -> Any:
             inventories,
         )
         payload: dict[str, Any] | None = None
-        if publication_audit_path.is_file():
+        translation_audit_path = (
+            context.output_dir / "audit" / "semantic-translation.json"
+        )
+        if translation_audit_path.is_file():
+            payload = _read_semantic_audit(translation_audit_path)
+        elif publication_audit_path.is_file():
             published_payload = _read_semantic_audit(publication_audit_path)
             is_reader_audit = bool(
                 published_payload.get("reader_chapters_sha256")

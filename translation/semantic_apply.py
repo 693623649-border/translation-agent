@@ -278,9 +278,21 @@ def _validate_target_language(
     # A token Chinese prefix attached to an otherwise copied English unit must
     # not satisfy the language gate.  Citation-heavy units remain possible
     # when they contain meaningful Chinese connective prose or are resolved by
-    # the future review-decision contract.
+    # the future review-decision contract.  Units dominated by invariant digits
+    # and symbols (e.g. barcode/ISBN metadata) must not fail when their natural
+    # language characters were in fact translated.
     if similarity >= 0.90:
-        raise SemanticApplyError(f"translated unit is substantially unchanged source text: {unit_id}")
+        source_alpha = re.sub(r"[\d\s\W_]", "", source_plain).casefold()
+        translated_alpha = re.sub(r"[\d\s\W_]", "", translated_plain).casefold()
+        alpha_similarity = (
+            SequenceMatcher(
+                None, source_alpha, translated_alpha, autojunk=False
+            ).ratio()
+            if source_alpha and translated_alpha
+            else similarity
+        )
+        if alpha_similarity >= 0.90:
+            raise SemanticApplyError(f"translated unit is substantially unchanged source text: {unit_id}")
     if translated_latin >= 60 and cjk_count < max(3, translated_latin // 28) and similarity >= 0.55:
         raise SemanticApplyError(f"translated unit has abnormal English residual: {unit_id}")
 

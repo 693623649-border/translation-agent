@@ -133,6 +133,24 @@ class SemanticApplyValidationTests(unittest.TestCase):
 
         self.assertEqual(result.schema_version, 1)
 
+    def test_target_language_validation_accepts_translated_code_metadata_units(self) -> None:
+        source_markdown = "![後表紙。HARUKI MURAKAMI、ISBN978-4-7917-0217-6、C9490 ¥1238E、雑誌68928-92。](assets/backcover.jpg)"
+        translated_markdown = "![封底。HARUKI MURAKAMI、ISBN978-4-7917-0217-6、C9490 ¥1238E、杂志68928-92。](assets/backcover.jpg)"
+        source = _source_unit(source_markdown)
+        translated = _translated_unit(source, translated_markdown)
+
+        result = validate_translation_set([source], [translated])
+        self.assertEqual(len(result.units), 1)
+
+    def test_target_language_validation_rejects_copied_prose_with_token_chinese(self) -> None:
+        source_markdown = "The history of modern philosophy begins with Descartes and ends with Kant in European intellectual traditions."
+        translated_markdown = "【译】The history of modern philosophy begins with Descartes and ends with Kant in European intellectual traditions."
+        source = _source_unit(source_markdown)
+        translated = _translated_unit(source, translated_markdown)
+
+        with self.assertRaisesRegex(SemanticApplyError, "substantially unchanged"):
+            validate_translation_set([source], [translated])
+
 
 if __name__ == "__main__":
     unittest.main()
