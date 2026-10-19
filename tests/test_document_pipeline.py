@@ -159,6 +159,49 @@ class DocumentPipelineTests(unittest.TestCase):
         self.assertFalse(report["release_ready"])
         self.assertEqual(report["publication_status"], "draft")
 
+    def test_publish_applies_reader_edition_long_footnote_policy(self) -> None:
+        """Word delivery is a reader edition, so publishing must prune long notes.
+
+        Leaving the pruning to an operator step let 13 footnotes of 150+
+        characters reach the page bottoms of a translated EPUB.
+        """
+
+        class FakeRun:
+            run_id = "run-test"
+            executed = ("core.publish.docx",)
+            skipped = ()
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            (output / "audit").mkdir(parents=True)
+            (output / "chapters.json").write_text("[]\n", encoding="utf-8")
+            (output / "audit" / "semantic-reconstruction.json").write_text(
+                "{}\n", encoding="utf-8"
+            )
+            with patch(
+                "orchestration.document_pipeline.prune_reader_edition",
+                return_value={
+                    "minimum_characters": 150,
+                    "removed_count": 13,
+                    "remaining_count": 77,
+                    "changed": True,
+                },
+            ) as prune, patch(
+                "frontend.translation_agent_api.run_graph", return_value=FakeRun()
+            ):
+                report = document_pipeline.publish_spec(
+                    RunSpec(
+                        source_mode="epub",
+                        output_dir=str(output),
+                        translate=False,
+                    ),
+                    ("docx",),
+                )
+
+        prune.assert_called_once()
+        self.assertEqual(report["reader_edition_pruning"]["removed_count"], 13)
+        self.assertEqual(report["reader_edition_pruning"]["minimum_characters"], 150)
+
     def test_doctor_flags_are_delegated_without_double_dash(self) -> None:
         with patch("orchestration.doctor.main", return_value=0) as doctor_main:
             code = document_pipeline.main(["doctor", "--json", "--render"])

@@ -2071,13 +2071,32 @@ def _semantic_handler(*, allow_missing_audit: bool) -> Any:
             manifest,
             inventories,
         )
-        payload: dict[str, Any] | None = None
+        # The reconstruction audit is the one the publisher mutates (reader-edition
+        # pruning rewrites it in place); the translation audit is immutable
+        # translation evidence bound to the pre-pruning reconstruction bytes.
+        # When both exist, keep the one whose chapter digests still describe the
+        # Markdown on disk, so pruning is not undone by resurrecting the
+        # pre-pruning footnote counts.
+        current_digests = {
+            str(item["filename"]): item["markdown_sha256"] for item in inventories
+        }
         translation_audit_path = (
             context.output_dir / "audit" / "semantic-translation.json"
         )
-        if translation_audit_path.is_file():
-            payload = _read_semantic_audit(translation_audit_path)
-        elif publication_audit_path.is_file():
+        payload: dict[str, Any] | None = None
+        for candidate in (publication_audit_path, translation_audit_path):
+            if not candidate.is_file():
+                continue
+            candidate_payload = _read_semantic_audit(candidate)
+            candidate_digests = {
+                str(item.get("filename") or ""): item.get("markdown_sha256")
+                for item in candidate_payload.get("chapters", [])
+                if isinstance(item, dict)
+            }
+            if candidate_digests == current_digests:
+                payload = candidate_payload
+                break
+        if payload is None and publication_audit_path.is_file():
             published_payload = _read_semantic_audit(publication_audit_path)
             is_reader_audit = bool(
                 published_payload.get("reader_chapters_sha256")

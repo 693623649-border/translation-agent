@@ -11,6 +11,11 @@ from typing import Any, Mapping
 
 from orchestration.product_contracts import APP_VERSION, CONTRACT_SCHEMA_VERSION, RunSpec
 
+#: Reader-edition long-footnote threshold, matching the publication skill's
+#: acceptance contract: at or above this many normalized characters a footnote
+#: is apparatus, not a reader note, and is dropped with its reference.
+READER_FOOTNOTE_LIMIT = 150
+
 
 def _json(payload: Mapping[str, Any]) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
@@ -327,6 +332,24 @@ def apply_spec(spec: RunSpec, translations: Path | None = None) -> dict[str, Any
     }
 
 
+def prune_reader_edition(output: Path) -> dict[str, Any]:
+    """Apply the reader-edition long-footnote policy before Word publication.
+
+    The Word deliverable is a reader edition: footnotes at or above 150
+    normalized characters are dropped together with their references, so long
+    apparatus cannot pile up at the bottom of the page.  The immutable
+    ``semantic/source_chapters`` evidence is never rewritten.
+    """
+
+    from ingestion.epub_semantic_import import prune_long_footnotes
+
+    return prune_long_footnotes(
+        output,
+        minimum_characters=READER_FOOTNOTE_LIMIT,
+        remove_standalone_page_markers=True,
+    )
+
+
 def publish_spec(spec: RunSpec, formats: tuple[str, ...]) -> dict[str, Any]:
     if not formats:
         formats = ("epub", "docx")
@@ -334,6 +357,19 @@ def publish_spec(spec: RunSpec, formats: tuple[str, ...]) -> dict[str, Any]:
     if invalid:
         raise ValueError(f"unsupported publication formats: {invalid}")
     from frontend.translation_agent_api import GraphRunRequest, RunRequest, run_graph
+
+    # The Word deliverable is a reader edition, so the long-footnote policy is
+    # part of publishing rather than an optional manual step an operator can
+    # forget.  Pruning is idempotent and preserves the immutable source evidence.
+    # A workspace without semantic import evidence has nothing to prune.
+    pruning: dict[str, Any] | None = None
+    output = Path(spec.output_dir).expanduser().resolve()
+    if (
+        spec.source_mode == "epub"
+        and (output / "chapters.json").is_file()
+        and (output / "audit" / "semantic-reconstruction.json").is_file()
+    ):
+        pruning = prune_reader_edition(output)
 
     results: list[dict[str, Any]] = []
     for format_name in formats:
@@ -370,6 +406,16 @@ def publish_spec(spec: RunSpec, formats: tuple[str, ...]) -> dict[str, Any]:
             "Graph publication verification profile"
         ),
         "formats": results,
+        "reader_edition_pruning": (
+            None
+            if pruning is None
+            else {
+                "minimum_characters": pruning.get("minimum_characters"),
+                "removed_count": pruning.get("removed_count"),
+                "remaining_count": pruning.get("remaining_count"),
+                "changed": pruning.get("changed"),
+            }
+        ),
     }
 
 

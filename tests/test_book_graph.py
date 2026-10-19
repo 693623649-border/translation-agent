@@ -3816,6 +3816,97 @@ translation_profile = "translation"
                     str(caught.exception),
                 )
 
+    def test_semantic_node_prefers_audit_matching_pruned_footnotes(self) -> None:
+        """Reader-edition pruning rewrites the reconstruction audit in place.
+
+        The immutable translation audit still records the pre-pruning footnote
+        counts, so preferring it by name would resurrect the removed notes and
+        fail the publication contract with stale counts.
+        """
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            chapter_dir = output / "chapters"
+            chapter_dir.mkdir(parents=True)
+            chapter_text = "# Start\n\nBody without notes.\n"
+            (chapter_dir / "001_start.md").write_text(
+                chapter_text,
+                encoding="utf-8",
+            )
+            manifest_path = output / "chapters.json"
+            manifest_path.write_text(
+                json.dumps([{"id": "start", "filename": "001_start.md"}]),
+                encoding="utf-8",
+            )
+            audit_dir = output / "audit"
+            audit_dir.mkdir()
+            pruned_audit = {
+                "schema_version": 1,
+                "status": "passed",
+                "generated_by": (
+                    "core.source.epub+core.pages.translate"
+                    "+core.reconstruct.semantic+core.publication.prune-long-footnotes"
+                ),
+                "contract_mode": "epub-spine-translated-markdown-footnotes",
+                "summary": {
+                    "chapter_count": 1,
+                    "footnote_count": 0,
+                    "issue_count": 0,
+                    "blocking_issue_count": 0,
+                    "release_blocked": False,
+                },
+                "chapters": [
+                    {
+                        "chapter_id": "start",
+                        "filename": "001_start.md",
+                        "footnote_count": 0,
+                        "footnote_contract_sha256": (
+                            book_pipeline.markdown_footnote_contract_sha256(
+                                chapter_text
+                            )
+                        ),
+                        "markdown_sha256": book_pipeline._sha256_file(
+                            chapter_dir / "001_start.md"
+                        ),                        "issues": [],
+                        "release_blocked": False,
+                    }
+                ],
+            }
+            stale_translation_audit = json.loads(json.dumps(pruned_audit))
+            stale_translation_audit["generated_by"] = (
+                "core.source.epub+core.pages.translate+core.reconstruct.semantic"
+            )
+            stale_translation_audit["chapters"][0]["footnote_count"] = 3
+            (audit_dir / "semantic-reconstruction.json").write_text(
+                json.dumps(pruned_audit), encoding="utf-8"
+            )
+            (audit_dir / "semantic-translation.json").write_text(
+                json.dumps(stale_translation_audit), encoding="utf-8"
+            )
+            prepared = prepare_book_graph(
+                [
+                    "--output-dir",
+                    str(output),
+                    "--phase",
+                    "docx",
+                    "--title",
+                    "book",
+                ]
+            )
+            prepared.context.values[ART_CHAPTERS] = _chapters_fixture(
+                chapter_dir,
+                manifest_path,
+            )
+            semantic = next(
+                node
+                for node in prepared.graph.nodes
+                if node.name == NODE_SEMANTIC
+            )
+
+            result = semantic.handler(prepared.context)
+
+        self.assertEqual(result.outputs[ART_SEMANTIC_CHAPTERS]["count"], 1)
+
     def test_publishers_consume_declared_reader_chapter_bundle(self) -> None:
         from docx import Document
 
