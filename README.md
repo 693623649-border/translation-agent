@@ -194,6 +194,41 @@ EPUB 翻译回填校验源哈希和结构标记。需要分阶段操作时使用
 详见[扫描入库修正](docs/scan-ingest-repair.md)、[EPUB 语义输入](docs/epub-semantic-input.md)
 及[产品架构与公共契约](docs/product-architecture.md)。
 
+### 可选：中文落盘前的语义合理度抽检
+
+如果本地已部署 [`chinese-ime-lm`](https://github.com/metasequoiaime/chinese-ime-lm) 的
+`pinyin-ime-reranker-25M` 服务（默认 `http://127.0.0.1:8088/rerank`），可以在 Word、EPUB
+和 `knowledge_base.jsonl` 写入前跑一次中文合理度抽检。它**不是**生成式清洗器：
+模型只给“当前上下文下的中文是否像正常句子”打分，不能判断译文是否忠于原文，
+也不会修改、删除或替换正文。用途是把本书内部的异常句和断句挑出来交给人工复核。
+
+在 `pipeline.toml` 的 `[semantic_screen]` 中显式开启：
+
+```toml
+[semantic_screen]
+mode = "warn"  # off | warn | strict
+url = "http://127.0.0.1:8088/rerank"
+model = "25M"
+max_sentences = 600
+min_chars = 12
+z_threshold = 3.0
+max_flagged_ratio = 0.05
+```
+
+```powershell
+# chinese-ime-lm 仓库内启动本地打分服务
+.\.venv\Scripts\python.exe api_server.py
+```
+
+`warn` 只写报告并继续发布；`strict` 在严重离群句出现、或命中率超过
+`max_flagged_ratio` 时阻断发布，服务不可达时也按失败处理（fail closed）。
+两种模式都会写 `audit/chinese-semantic-screen.json` 与同名 `.md`，命中项带章节、源码行号、
+分数和稳健 z 值。报告按章节内容与配置摘要缓存；修改检测配置会使对应发布节点失效并重跑。
+
+主要限制：模型上下文 128 字，超长句按标点切分；绝对分数受文体、句长和标点影响，
+主要依据是本书内部相对离群；抽检有 `max_sentences` 上限，未抽到的句子不代表已通过。
+`strict` 应先用 `warn` 在目标书上校准，不能把它当作自动语义清洗或译文验收。
+
 <a id="register"></a>
 ## 06 · 注册单书并准备 RAG 向量
 

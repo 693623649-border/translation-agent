@@ -25,6 +25,12 @@ import ingestion.book_pipeline as legacy
 import ingestion.extract_textbook_layer as extract_textbook_layer
 import knowledge.rag_knowledge_base as rag_knowledge_base
 from orchestration.pipeline_profiles import load_pipeline_profiles
+from publication.chinese_semantic_screen import (
+    enforce_semantic_screen,
+    load_semantic_screen_config,
+    semantic_screen_config_digest,
+    summary_for_node,
+)
 
 from .core import (
     GraphContext,
@@ -1038,6 +1044,10 @@ def _publisher_fingerprint(kind: str) -> Any:
             value["author"] = args.author
         if kind == "epub":
             value["language"] = args.target_language
+        if kind in {"docx", "epub", "knowledge-base"}:
+            # Enabling, disabling or recalibrating the optional screen must
+            # invalidate a publisher cached from a previous run.
+            value["semantic_screen"] = semantic_screen_config_digest(args.config)
         if kind == "knowledge-base":
             source = context.require(ART_SOURCE)
             value["source_filename"] = Path(str(source["path"])).name
@@ -2811,6 +2821,52 @@ def _chapter_bundle(
     return manifest_path, chapter_dir, manifest
 
 
+def _run_semantic_screen(
+    context: GraphContext,
+    chapter_dir: Path,
+    manifest: list[dict[str, Any]],
+    chapters_sha256: str,
+) -> dict[str, Any] | None:
+    """Run the opt-in plausibility screen immediately before landing.
+
+    The helper is shared by the Word, EPUB and knowledge-base publishers so one
+    configured screen covers every Chinese reader artifact.  Its report is
+    cached by chapter digest + config digest inside the screen module, so the
+    second and third publisher reuse the same audit instead of re-scoring.
+    """
+
+    args = _parsed_args(context)
+    config = load_semantic_screen_config(args.config)
+    if not config.enabled:
+        return None
+    return enforce_semantic_screen(
+        context.output_dir,
+        chapter_dir,
+        manifest,
+        chapters_sha256,
+        config,
+    )
+
+
+def _semantic_screen_metadata(
+    context: GraphContext,
+    chapter_dir: Path,
+    manifest: list[dict[str, Any]],
+    chapter_artifact: str = ART_READER_CHAPTERS,
+) -> dict[str, Any]:
+    artifact = context.require(chapter_artifact)
+    if not isinstance(artifact, dict) or not artifact.get("sha256"):
+        raise ValueError("reader chapter artifact has no content digest")
+    report = _run_semantic_screen(
+        context,
+        chapter_dir,
+        manifest,
+        str(artifact["sha256"]),
+    )
+    summary = summary_for_node(report)
+    return {"semantic_screen": summary} if summary else {}
+
+
 def _knowledge_base_handler(context: GraphContext) -> NodeResult:
     source_path = _require_source_argument(context)
     _manifest_path, chapter_dir, manifest = _chapter_bundle(
@@ -2822,6 +2878,7 @@ def _knowledge_base_handler(context: GraphContext) -> NodeResult:
         chapter_dir,
         manifest,
     )
+    screen_metadata = _semantic_screen_metadata(context, chapter_dir, manifest)
     path = _publication_target_path(context, ART_KB)
     legacy.write_knowledge_base(path, rows)
     args = _parsed_args(context)
@@ -2851,6 +2908,7 @@ def _knowledge_base_handler(context: GraphContext) -> NodeResult:
             "rows": len(rows),
             "rag_manifest": str(rag_manifest),
             "embedding_status": embedding_status,
+            **screen_metadata,
         },
     )
 
@@ -2859,6 +2917,12 @@ def _docx_handler(chapter_artifact: str) -> Any:
     def handler(context: GraphContext) -> NodeResult:
         _manifest_path, chapter_dir, manifest = _chapter_bundle(
             context,
+            chapter_artifact,
+        )
+        screen_metadata = _semantic_screen_metadata(
+            context,
+            chapter_dir,
+            manifest,
             chapter_artifact,
         )
         path = _publication_target_path(context, ART_DOCX)
@@ -2874,6 +2938,7 @@ def _docx_handler(chapter_artifact: str) -> Any:
         return NodeResult(
             outputs={ART_DOCX: artifact},
             fingerprints={ART_DOCX: str(artifact["sha256"])},
+            metadata=screen_metadata,
         )
 
     return handler
@@ -2884,6 +2949,12 @@ def _epub_handler(chapter_artifact: str) -> Any:
         args = _parsed_args(context)
         _manifest_path, chapter_dir, manifest = _chapter_bundle(
             context,
+            chapter_artifact,
+        )
+        screen_metadata = _semantic_screen_metadata(
+            context,
+            chapter_dir,
+            manifest,
             chapter_artifact,
         )
         path = _publication_target_path(context, ART_EPUB)
@@ -2903,6 +2974,7 @@ def _epub_handler(chapter_artifact: str) -> Any:
         return NodeResult(
             outputs={ART_EPUB: artifact},
             fingerprints={ART_EPUB: str(artifact["sha256"])},
+            metadata=screen_metadata,
         )
 
     return handler

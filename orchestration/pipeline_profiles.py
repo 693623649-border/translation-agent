@@ -12,7 +12,9 @@ from typing import Mapping
 
 ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PROFILE_SCHEMA_VERSION = 1
-TOP_LEVEL_FIELDS = frozenset({"schema_version", "profiles", "pipeline"})
+TOP_LEVEL_FIELDS = frozenset(
+    {"schema_version", "profiles", "pipeline", "semantic_screen"}
+)
 PROFILE_FIELDS = frozenset(
     {
         "adapter",

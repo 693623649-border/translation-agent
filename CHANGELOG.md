@@ -56,6 +56,10 @@
   加了锁定用例，「参考作品」并入书目豁免标记。
 - 竖排入库插件的产物摘要不再计入 Office 锁文件（`~$*.docx`）：打开成品不再使已绑定的
   验收/注册凭据失效。
+- 新增可选的 `[semantic_screen]` 中文落盘前抽检：调用本地
+  `pinyin-ime-reranker-25M` 对 Word、EPUB 与 `knowledge_base.jsonl` 的读者正文逐句打分，
+  按书内 median/MAD 找异常句并写 `audit/chinese-semantic-screen.{json,md}`。`warn`
+  只报告，`strict` 才阻断；模型是候选打分器，不修改正文，也不核验译文忠实度。
 
 ## 0.1.0 — 2026-08-14
 

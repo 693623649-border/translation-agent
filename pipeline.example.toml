@@ -39,6 +39,21 @@ translation_profile = "deepseek_flash"
 # Optional. When omitted, proofreading safely reuses translation_profile.
 proofread_profile = "deepseek_flash"
 
+# 可选：中文读者产物落盘前的“语义合理度抽检”。
+# 这是 pinyin-ime-reranker 的候选打分端口，只读正文、不改写译文；warn 只出报告，
+# strict 在命中率/严重离群句超过阈值时阻断 Word/EPUB/知识库发布。
+# 先启动本地服务：python api_server.py（chinese-ime-lm 仓库，默认 :8088）。
+[semantic_screen]
+mode = "off"  # off | warn | strict
+url = "http://127.0.0.1:8088/rerank"
+model = "25M"  # 25M | 4M
+timeout = 10
+max_sentences = 600
+min_chars = 12
+z_threshold = 3.0
+# absolute_floor = -6.2  # 可选；不同文体的绝对值不可直接迁移
+max_flagged_ratio = 0.05
+
 [profiles.paddleocr_local]
 adapter = "paddleocr-local"
 provider = "paddleocr"

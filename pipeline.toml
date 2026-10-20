@@ -42,6 +42,19 @@ translation_profile = "local_llm"
 # 若要连校勘也走本地，改回 "local_llm" 即可。
 proofread_profile = "deepseek_flash"
 
+# 可选：中文读者产物落盘前的语义合理度抽检（默认关闭）。
+# 先启动 chinese-ime-lm 的 api_server.py；开启后 Word/EPUB/知识库发布前会读取
+# audit/chinese-semantic-screen.{json,md}。模型只做打分，不修改正文。
+[semantic_screen]
+mode = "off"  # off | warn | strict
+url = "http://127.0.0.1:8088/rerank"
+model = "25M"
+timeout = 10
+max_sentences = 600
+min_chars = 12
+z_threshold = 3.0
+max_flagged_ratio = 0.05
+
 [profiles.paddleocr_local]
 adapter = "paddleocr-local"
 provider = "paddleocr"
