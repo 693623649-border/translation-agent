@@ -381,6 +381,7 @@ def publish_spec(spec: RunSpec, formats: tuple[str, ...]) -> dict[str, Any]:
                 title=spec.title,
                 author=spec.author,
                 target_language=spec.target_language,
+                config=spec.config,
                 verify_publication=False,
             ),
             targets=(artifact,),
