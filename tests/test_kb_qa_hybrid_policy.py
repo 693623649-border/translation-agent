@@ -107,6 +107,12 @@ class HybridPolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(qa.CorpusError, "hybrid unavailable"):
                 qa._deep_search(base, "量子", top_k=3, max_chars=100, semantic=True, apparatus_weight=None)
 
+    def test_load_global_module_real_import(self):
+        mod = qa._load_global_module()
+        self.assertIsNotNone(mod)
+        self.assertTrue(hasattr(mod, "search"))
+        self.assertTrue(hasattr(mod, "status"))
+
 
 if __name__ == "__main__":
     unittest.main()

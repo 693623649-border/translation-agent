@@ -242,7 +242,7 @@ class CorpusError(RuntimeError):
 
 def _load_global_module() -> Any:
     with _stdout_to_stderr():
-        import global_knowledge_base  # noqa: PLC0415 - deliberate lazy import
+        from knowledge import global_knowledge_base  # noqa: PLC0415 - deliberate lazy import
 
     return global_knowledge_base
 
