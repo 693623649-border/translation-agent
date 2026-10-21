@@ -115,6 +115,11 @@ python tools/kb_qa_plugin/kb_qa.py verify-quote "从来如此，便对么？"
 echo '{"command":"ask","args":{"query":"交换样式","limit":3}}' | python tools/kb_qa_plugin/kb_qa.py --stdin-json
 ```
 
+已知书名或工作区时，直接把名称传入 `workspace`：正式 hybrid 会跳过大库
+书架的加载和跨书发现，直接打开该书；同一 `kb_ask` 调用中，不同候选书若使用
+相同的 embedding provider、模型和维度，只计算一次 query embedding。章节总结
+应先按主旨、论证步骤、关键例证及相邻章节关系核对覆盖，再仅补查缺失项。
+
 ## 三个刻意的设计决定
 
 **证据门。** 向量检索没有相关度下限：问一个语料里根本不存在的词，它照样返回

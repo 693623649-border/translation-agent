@@ -107,6 +107,140 @@ class HybridPolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(qa.CorpusError, "hybrid unavailable"):
                 qa._deep_search(base, "量子", top_k=3, max_chars=100, semantic=True, apparatus_weight=None)
 
+    def test_provider_from_manifest_uses_already_validated_snapshot(self):
+        from knowledge import knowledge_base_cli
+
+        manifest = {
+            "retrieval": {
+                "embedding": {
+                    "status": "ready",
+                    "provider": "zhipu",
+                    "model": "embedding-3",
+                    "dimensions": 512,
+                }
+            }
+        }
+        args = SimpleNamespace(
+            api_key_env="ZHIPU_API_KEY",
+            base_url="https://example.invalid/",
+            model="embedding-3",
+            dimensions=2048,
+        )
+        with patch.object(
+            knowledge_base_cli,
+            "read_rag_manifest",
+            side_effect=AssertionError("validated manifest must be reused"),
+        ):
+            provider = knowledge_base_cli._provider_from_manifest(
+                Path(self.tmp.name) / "knowledge_base.jsonl",
+                args,
+                manifest=manifest,
+            )
+        self.assertIsNotNone(provider)
+        self.assertEqual(provider.dimensions, 512)
+
+    def test_merge_hits_ranks_deep_scores_descending_and_keeps_discovery_order(self):
+        global_hits = [
+            dict(self.row, id="discovery-first", score=100.0, stage="discovery"),
+            dict(self.row, id="discovery-second", score=200.0, stage="discovery"),
+        ]
+        deep_hits = [
+            dict(self.hit, id="deep-weak", score=0.0164, chapter_order=2),
+            dict(self.hit, id="deep-strong", score=0.0328, chapter_order=1),
+        ]
+        merged = qa.merge_hits(global_hits, deep_hits, limit=4)
+        self.assertEqual(
+            [hit["id"] for hit in merged],
+            ["deep-strong", "deep-weak", "discovery-first", "discovery-second"],
+        )
+
+    def test_candidate_books_share_query_embedding(self):
+        from ingestion.book_pipeline import write_knowledge_base
+        from knowledge.rag_knowledge_base import build_embedding_index
+        from tests.test_rag_knowledge_base import FakeEmbeddingProvider, ROWS
+
+        class CountingProvider(FakeEmbeddingProvider):
+            dimensions = 3
+
+            def __init__(self):
+                super().__init__()
+                self.query_calls = 0
+
+            def embed_query(self, text):
+                self.query_calls += 1
+                return super().embed_query(text)
+
+        provider = CountingProvider()
+        root = Path(self.tmp.name)
+        workspaces = []
+        discovery_rows = []
+        for name in ("book-one", "book-two"):
+            directory = root / name
+            directory.mkdir()
+            path = directory / "knowledge_base.jsonl"
+            write_knowledge_base(path, ROWS)
+            build_embedding_index(path, provider)
+            workspaces.append(name)
+            discovery_rows.append(
+                dict(
+                    self.row,
+                    id="a" * 40,
+                    workspace=name,
+                    title="量子理论",
+                    excerpt="量子叠加",
+                )
+            )
+
+        module = SimpleNamespace(search=lambda *args, **kwargs: discovery_rows)
+        with patch.object(qa, "_load_global_module", return_value=module), \
+             patch.object(qa, "shelf", return_value={"shelf": []}), \
+             patch.object(
+                 qa,
+                 "resolve_workspace",
+                 side_effect=lambda name, _root: root / name,
+             ), \
+             patch(
+                 "knowledge.knowledge_base_cli._provider_from_manifest",
+                 return_value=provider,
+             ):
+            result = qa.ask(
+                "量子",
+                db=self.db,
+                outputs=root,
+                limit=2,
+                max_chars=5000,
+                deep_books=2,
+            )
+
+        self.assertEqual(provider.query_calls, 1)
+        self.assertEqual(set(result["diagnostics"]["deep_books"]), set(workspaces))
+        self.assertTrue(result["hits"])
+
+    def test_scoped_formal_hybrid_skips_shelf_and_global_discovery(self):
+        module = SimpleNamespace(
+            search=lambda *args, **kwargs: self.fail("global discovery must be skipped")
+        )
+        with patch.object(qa, "_load_global_module", return_value=module), \
+             patch.object(
+                 qa,
+                 "shelf",
+                 side_effect=AssertionError("shelf must be skipped"),
+             ), \
+             patch.object(
+                 qa,
+                 "resolve_workspace",
+                 return_value=Path(self.tmp.name),
+             ), \
+             patch.object(qa, "_deep_search", return_value=self.report):
+            result = qa.ask(
+                "量子",
+                workspace="book",
+                db=self.db,
+                outputs=self.tmp.name,
+            )
+        self.assertEqual(result["diagnostics"]["discovery_skipped"], "workspace_scope")
+        self.assertEqual([hit["id"] for hit in result["hits"]], ["hybrid"])
+
     def test_load_global_module_real_import(self):
         mod = qa._load_global_module()
         self.assertIsNotNone(mod)

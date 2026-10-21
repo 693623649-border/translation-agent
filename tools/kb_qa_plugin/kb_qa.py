@@ -337,6 +337,7 @@ def _deep_search(
     max_chars: int,
     semantic: bool,
     apparatus_weight: float | None,
+    provider_cache: dict[tuple[str, str, int], Any] | None = None,
 ) -> dict[str, Any]:
     """Run one per-workspace RAG query and return a JSON-ready report.
 
@@ -357,6 +358,10 @@ def _deep_search(
     apparatus_weight : float or None, optional
         Override for the apparatus demotion policy (1.0 disables demotion,
         0 excludes annotated apparatus chunks).
+    provider_cache : dict or None, optional
+        Per-query cache shared across candidate workspaces. Entries are keyed
+        by embedding provider, model and dimensions so compatible books reuse
+        one query embedding while incompatible indexes stay isolated.
 
     Returns
     -------
@@ -372,6 +377,7 @@ def _deep_search(
     with _stdout_to_stderr():
         from knowledge.knowledge_base_cli import _knowledge_base_path  # noqa: PLC0415
         from knowledge.rag_knowledge_base import (  # noqa: PLC0415
+            CachedQueryProvider,
             RagEmbeddingUnavailableError,
             RagError,
             RagFormatError,
@@ -407,11 +413,24 @@ def _deep_search(
                         or "https://open.bigmodel.cn/api/paas/v4/",
                         model=os.environ.get("ZHIPU_EMBEDDING_MODEL") or "embedding-3",
                         dimensions=int(os.environ.get("ZHIPU_EMBEDDING_DIMENSIONS") or 2048),
-                    )
+                    ),
+                    manifest=getattr(knowledge_base, "manifest", None),
                 )
             except (RagError, ValueError, TypeError) as exc:
                 semantic_error = f"{exc.__class__.__name__}: {exc}"
                 provider = None
+        if provider is not None and provider_cache is not None:
+            dimensions = getattr(provider, "dimensions", None)
+            identity = (
+                str(getattr(provider, "provider_name", "")),
+                str(getattr(provider, "model", "")),
+                int(dimensions) if isinstance(dimensions, int) else 0,
+            )
+            cached = provider_cache.get(identity)
+            if cached is None:
+                cached = CachedQueryProvider(provider)
+                provider_cache[identity] = cached
+            provider = cached
         if provider is None and semantic_error is None:
             semantic_error = "该工作区的向量索引未就绪"
 
@@ -830,6 +849,14 @@ def merge_hits(
 
     merged: list[dict[str, Any]] = []
     index: dict[str, int] = {}
+    discovery_order = {
+        _dedupe_key(hit): position
+        for position, hit in enumerate(global_hits)
+    }
+    deep_order = {
+        _dedupe_key(hit): position
+        for position, hit in enumerate(deep_hits)
+    }
 
     def _add(hit: Mapping[str, Any]) -> None:
         item = dict(hit)
@@ -847,11 +874,18 @@ def merge_hits(
     for hit in deep_hits:
         _add(hit)
 
-    def _rank(hit: Mapping[str, Any]) -> tuple[int, float, int]:
-        stage = 0 if hit.get("stage") == "deep" else 1
+    def _rank(hit: Mapping[str, Any]) -> tuple[int, float, int, int]:
+        key = _dedupe_key(hit)
         score = hit.get("score")
         numeric = float(score) if isinstance(score, (int, float)) else 0.0
-        return (stage, numeric, int(hit.get("chapter_order") or 0))
+        if hit.get("stage") == "deep":
+            return (
+                0,
+                -numeric,
+                int(hit.get("chapter_order") or 0),
+                deep_order.get(key, 0),
+            )
+        return (1, float(discovery_order.get(key, 0)), 0, 0)
 
     merged.sort(key=_rank)
     return merged[: max(limit, 0)]
@@ -996,7 +1030,7 @@ def ask(
     module = _load_global_module()
     database = global_db_path(db)
     shelf_entries: list[dict[str, Any]] = []
-    if database.is_file():
+    if not workspace and database.is_file():
         try:
             shelf_entries = shelf(limit=400, db=database)["shelf"]
         except CorpusError:
@@ -1017,6 +1051,7 @@ def ask(
         "deep_stage": False,
         "deep_books": [],
         "global_hits": 0,
+        "discovery_skipped": None,
         "semantic_used": False,
         "semantic_error": None,
         "verified_only": verified_only,
@@ -1028,7 +1063,12 @@ def ask(
     }
     global_hits: list[dict[str, Any]] = []
     discovery_error: str | None = None
-    if database.is_file():
+    scoped_formal_hybrid = bool(workspace and semantic and deep)
+    if scoped_formal_hybrid:
+        rows = []
+        discovery_error = None
+        diagnostics["discovery_skipped"] = "workspace_scope"
+    elif database.is_file():
         try:
             with _stdout_to_stderr():
                 rows = module.search(
@@ -1073,6 +1113,7 @@ def ask(
     diagnostics["discovery_error"] = discovery_error
 
     deep_hits: list[dict[str, Any]] = []
+    provider_cache: dict[tuple[str, str, int], Any] = {}
     if deep:
         root = outputs_root(outputs)
         candidates: list[str] = []
@@ -1117,6 +1158,7 @@ def ask(
                     max_chars=max_chars,
                     semantic=semantic,
                     apparatus_weight=apparatus_weight,
+                    provider_cache=provider_cache,
                 )
             except CorpusError as exc:
                 diagnostics.setdefault("skipped", []).append(

@@ -55,7 +55,9 @@ const CONTRACT = `## 知识库优先（本地书库）
 3. 回答标明出处：凡来自书库的论断，随文标注《书名》·章节。直接引用用「」，转述不加引号。凡直接引用，先用 kb_verify_quote 核验：verbatim 可照引；verbatim_normalized 要按工具给出的原文写法改写后再引；mismatch / not_found 就改写为转述，或写明"本库未收录此引文"。
 4. 语料没有支撑时直说"本库未找到依据"，再另起一段说明那是语料之外的通行说法。宁可少答，不可编造。
 5. 区分声音：作者原论、译者措辞、编者导论与索引等装置内容不是一回事；装置块已被降权，不得当作正文证据。
-6. 繁简与译名：可用繁体或另一译名重试（库内检索统一繁简字形，但引文仍按原字形核验）。`
+6. 繁简与译名：可用繁体或另一译名重试（库内检索统一繁简字形，但引文仍按原字形核验）。
+7. 已知书名或工作区名时，直接把名称传给 kb_ask 的 workspace，跳过 kb_library 与全库 status；只有书目或版本不确定时才先用 kb_library。不要为同一次总结反复查询工具帮助。
+8. 章节/部分总结仍执行定向 kb_ask。拿到证据后按"主旨、论证步骤、关键例证、与相邻章节的关系"检查覆盖；只补查缺失项，不用泛化重复检索代替覆盖判断。用户未要求详述时，默认用约 600–1000 个中文字回答并明确范围；同号章节属于其他篇部时不得擅自扩展。`
 
 /** Narrow one argument to a non-empty string, or undefined. */
 function asText(value) {
@@ -385,8 +387,8 @@ function renderLibrary(value) {
 /** Tool parameters, declared once so `apply` stays readable. */
 const SCHEMAS = {
   ask: {
-    query: { type: 'string', required: true, description: '自然语言问题或关键词组。可写繁体或另一译名。' },
-    workspace: { type: 'string', description: '限定到某一部书（工作区名，先用 kb_library 查看）。' },
+    query: { type: 'string', required: true, description: '自然语言问题或关键词组。章节总结应写出书名与章节/部分名称。可写繁体或另一译名。' },
+    workspace: { type: 'string', description: '已知书名或工作区名时直接填入；书目不确定时才先用 kb_library 查看。' },
     scope: {
       type: 'string',
       enum: ['reader'],
@@ -531,7 +533,7 @@ export async function apply(ctx, config = {}) {
     name: 'kb_ask',
     description:
       '在本地书库（哲学、文学、思想史、文艺理论共 60 余部著作）中检索证据，返回带书名与章节定位的原文段落。'
-      + '阅读类问题必须先调用它取证、再基于返回段落作答，回答中随文标注《书名》·章节出处。',
+      + '已知书名时直接传 workspace；阅读类问题必须先调用它取证、再基于返回段落作答，回答中随文标注《书名》·章节出处。',
     parameters: SCHEMAS.ask,
     output: {
       schema: OUTPUTS.ask,

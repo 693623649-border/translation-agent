@@ -6,7 +6,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -130,11 +130,14 @@ def _zhipu_provider(args: argparse.Namespace) -> ZhipuEmbeddingProvider:
 def _provider_from_manifest(
     knowledge_base_path: Path,
     args: argparse.Namespace,
+    *,
+    manifest: Mapping[str, Any] | None = None,
 ) -> ZhipuEmbeddingProvider | None:
-    try:
-        manifest = read_rag_manifest(knowledge_base_path)
-    except RagError:
-        return None
+    if manifest is None:
+        try:
+            manifest = read_rag_manifest(knowledge_base_path)
+        except RagError:
+            return None
     embedding = manifest["retrieval"]["embedding"]
     if embedding.get("status") != "ready" or embedding.get("provider") != "zhipu":
         return None
