@@ -272,9 +272,15 @@ def _validate_target_language(
     if cjk_count == 0:
         raise SemanticApplyError(f"translated unit has no target-language coverage: {unit_id}")
 
-    similarity = SequenceMatcher(
+    matcher = SequenceMatcher(
         None, normalized_source, normalized_translation, autojunk=False
-    ).ratio()
+    )
+    residual_candidate = translated_latin >= 60 and cjk_count < max(3, translated_latin // 28)
+    # quick_ratio is an upper bound: skip exact matching only when neither
+    # unchanged-source nor English-residual rejection can possibly apply.
+    if matcher.quick_ratio() < (0.55 if residual_candidate else 0.90):
+        return
+    similarity = matcher.ratio()
     # A token Chinese prefix attached to an otherwise copied English unit must
     # not satisfy the language gate.  Citation-heavy units remain possible
     # when they contain meaningful Chinese connective prose or are resolved by
@@ -293,7 +299,7 @@ def _validate_target_language(
         )
         if alpha_similarity >= 0.90:
             raise SemanticApplyError(f"translated unit is substantially unchanged source text: {unit_id}")
-    if translated_latin >= 60 and cjk_count < max(3, translated_latin // 28) and similarity >= 0.55:
+    if residual_candidate and similarity >= 0.55:
         raise SemanticApplyError(f"translated unit has abnormal English residual: {unit_id}")
 
 

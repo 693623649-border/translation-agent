@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import unittest
 
-from translation.semantic_apply import SemanticApplyError, validate_translation_set
+from translation.semantic_apply import SemanticApplyError, validate_translation_pair, validate_translation_set
 from translation.semantic_ir import ReviewDecision, SemanticContractError, SourceLocator
 
 
@@ -32,6 +32,34 @@ def _translated_unit(source: dict[str, object], markdown: str) -> dict[str, obje
 
 
 class SemanticApplyValidationTests(unittest.TestCase):
+    def test_similarity_rejection_thresholds_remain_inclusive(self) -> None:
+        source = "a" * 100
+        cases = (
+            ("中" + "a" * 55 + "z" * 45, None),
+            ("中" + "a" * 56 + "z" * 44, "abnormal English residual"),
+            ("中" * 10 + "a" * 94 + "z" * 6, None),
+            ("中" * 10 + "a" * 95 + "z" * 5, "substantially unchanged"),
+            # Total length 200 makes these ratios exactly 0.55 and 0.90.
+            ("中" + "a" * 55 + "z" * 44, "abnormal English residual"),
+            ("中" * 10 + "a" * 90, "substantially unchanged"),
+        )
+        for translated, error in cases:
+            with self.subTest(translated=translated):
+                if error:
+                    with self.assertRaisesRegex(SemanticApplyError, error):
+                        validate_translation_pair(source, translated, unit_id="boundary")
+                else:
+                    validate_translation_pair(source, translated, unit_id="boundary")
+
+    def test_shared_character_counts_do_not_replace_exact_similarity(self) -> None:
+        # Same character inventory, different order: the upper bound is high
+        # but exact similarity is below both rejection thresholds.
+        validate_translation_pair(
+            "a" * 50 + "b" * 50,
+            "中" + "b" * 50 + "a" * 50,
+            unit_id="reordered",
+        )
+
     def test_structure_contract_rejects_heading_list_table_link_and_note_changes(self) -> None:
         source_markdown = (
             "# Heading\n\n"
