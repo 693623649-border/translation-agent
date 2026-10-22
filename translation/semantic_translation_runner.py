@@ -207,6 +207,15 @@ def _parse_batch(
     target_language: str,
     glossary: dict[str, str] | None = None,
 ) -> list[str]:
+    if len(batch) == 1 and protected:
+        unit_id = str(batch[0]["id"])
+        start = UNIT_START.format(unit_id=unit_id)
+        end = UNIT_END.format(unit_id=unit_id)
+        if start not in raw:
+            cleaned = re.sub(r"^\s*UNIT\b[^\n]*\n?", "", raw).strip()
+            raw = f"{start}\n{cleaned}\n{end}"
+        elif end not in raw:
+            raw = f"{raw.rstrip()}\n{end}"
     cursor = 0
     values: list[str] = []
     for (unit_id, tokens), unit in zip(protected, batch):
@@ -389,7 +398,7 @@ def translate_units(
     return {"status": "passed", "mode": "run", "unit_count": len(results), "batch_count": len(batches), "cache_hits": cache_hits, "output": str(output_path.resolve())}
 
 
-def _deepseek_request(*, api_key: str, base_url: str, model: str, timeout: int, thinking: str = "disabled", temperature: float = 0.0, max_tokens: int = 32768) -> Callable[[str], str]:
+def _deepseek_request(*, api_key: str, base_url: str, model: str, timeout: int, thinking: str = "disabled", temperature: float = 0.0, max_tokens: int = 4096) -> Callable[[str], str]:
     def request(prompt: str) -> str:
         payload: dict[str, Any] = {
             "model": model,

@@ -60,9 +60,9 @@ services:
         vllm serve /workspace/models/Hy-MT2-30B-A3B-int4-AutoRound
         --served-model-name Intel/Hy-MT2-30B-A3B-int4-AutoRound
         --host 0.0.0.0 --port 8010
-        --max-model-len 32768
-        --gpu-memory-utilization 0.70
-        --max-num-seqs 48
+        --max-model-len 8192
+        --gpu-memory-utilization 0.60
+        --max-num-seqs 16
         --enforce-eager
     restart: unless-stopped
 

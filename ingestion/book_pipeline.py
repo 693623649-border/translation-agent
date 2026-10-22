@@ -1053,6 +1053,11 @@ class LocalClient(DeepSeekClient):
         )
         self.reasoning_effort = reasoning_effort
 
+    def _chat(self, prompt: str, *, system: str, max_tokens: int | None = None) -> str:
+        if max_tokens is None or max_tokens > 4096:
+            max_tokens = 4096
+        return super()._chat(prompt, system=system, max_tokens=max_tokens)
+
 
 class McpStdioClient:
     """Minimal newline-delimited JSON-RPC client for the official Coding Plan vision MCP."""
@@ -3942,6 +3947,8 @@ def build_knowledge_rows_from_manifest(
         )
         footnotes = parse_markdown_footnotes(_reviewed_chapter_body(markdown))
         reader_content = re.sub(r"\[\^[^\]\s]+\]", "", footnotes.body).strip()
+        if not reader_content:
+            continue
         row_source = "reviewed" if item.get("reviewed_override") else "compiled"
         for chunk_index, chunk in enumerate(
             split_text(reader_content, 4000),
@@ -5176,13 +5183,27 @@ def _normalize_wrapped_markdown_for_docx(markdown_text: str) -> str:
 
 
 
+def _xml_safe_fromstring(xml_fragment: str) -> ET.Element:
+    def _xml_safe_entities(match: re.Match[str]) -> str:
+        ent = match.group(1)
+        if ent in ("lt", "gt", "amp", "quot", "apos"):
+            return match.group(0)
+        val = html.unescape(match.group(0))
+        if val != match.group(0):
+            return val.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        return match.group(0).replace("&", "&amp;")
+
+    safe = re.sub(r"&([a-zA-Z0-9#]+);", _xml_safe_entities, xml_fragment)
+    return ET.fromstring(f"<document>{safe}</document>")
+
+
 def markdown_inline_to_plain_text(value: str) -> str:
     """Convert the small inline-Markdown/HTML subset used by page translations."""
     # The parser distinguishes emphasis delimiters from authored literal stars,
     # underscores and backticks; a blanket character deletion loses note text.
     fragment = markdown_to_html(value)
     fragment = re.sub(r"<br\s*/?>", "<br />", fragment, flags=re.I)
-    root = ET.fromstring(f"<document>{fragment}</document>")
+    root = _xml_safe_fromstring(fragment)
     return _html_element_text(root).strip()
 
 
@@ -5309,7 +5330,7 @@ def _append_markdown_to_docx(
         fragment,
         flags=re.I,
     )
-    root = ET.fromstring(f"<document>{fragment}</document>")
+    root = _xml_safe_fromstring(fragment)
 
     def embed_image(
         paragraph: Any,
@@ -5581,7 +5602,7 @@ def _rewrite_epub_local_images(
     asset_base: Path,
     assets: dict[str, Path],
 ) -> str:
-    root = ET.fromstring(f"<document>{body}</document>")
+    root = _xml_safe_fromstring(body)
     for element in root.iter():
         if _html_local_name(element) != "img":
             continue
@@ -7480,7 +7501,10 @@ def _main_unlocked(argv: list[str] | None = None) -> int:
             chapter_ids=args.chapter_id or None,
             report_path=verification_report_path,
         )
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        try:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        except UnicodeEncodeError:
+            print(json.dumps(report, ensure_ascii=True, indent=2))
         return 0 if bool(report.get("ok")) else 1
     if args.phase in {"epub", "docx"}:
         manifest_path = output_dir / "chapters.json"

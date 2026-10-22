@@ -829,6 +829,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None, stdout: TextIO | None = None) -> int:
+    if stdout is None and hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     stdout = stdout or sys.stdout
     # Secrets live in the repo-local .env; loading it here matches every other
     # CLI entrypoint so the semantic channel does not silently fall back to BM25
