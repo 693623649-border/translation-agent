@@ -26,6 +26,7 @@ translation_cache/
 .learnings/
 # DSH 会话中的书籍摘录、OCR 核图与临时修复材料，保留本机
 .dsh/
+.dsh-acl-recovery/
 dsh-session-*.zip
 # Xiaomi OCR 的本机单页验证图，正式证据另行整理
 /deploy/xiaomi-ocr/verify_page.png

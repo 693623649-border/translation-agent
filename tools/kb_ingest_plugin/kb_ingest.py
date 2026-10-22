@@ -627,13 +627,13 @@ def parse_epub_chapters(path: Path) -> list[Chapter]:
                 extractor = _HtmlTextExtractor()
                 extractor.feed(payload)
                 paragraphs = _split_epub_paragraphs(extractor.text())
-                # The document's own headings name the chapter and are written
-                # back out as the chapter's H1, so leaving them in the body
-                # would duplicate the title — and the publisher's running-title
-                # stripper would then delete a prose line that merely resembles
-                # it, losing real text.
+                # Only the document's first heading names the chapter and is
+                # written back out as the chapter's H1.  Further leading
+                # headings are source text (a part title, a dedication, or the
+                # first poem's title): consuming them with the title would
+                # silently delete real content.
                 headings = extractor.heading_texts()
-                body_paragraphs = _drop_heading_paragraphs(paragraphs, headings)
+                body_paragraphs = _drop_heading_paragraphs(paragraphs, headings[:1])
                 title_match = re.search(
                     r"<h[1-3]\b[^>]*>(.*?)</h[1-3]>", payload, flags=re.I | re.S
                 )

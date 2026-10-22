@@ -170,6 +170,43 @@ class SourceAdapterTests(unittest.TestCase):
         self.assertNotIn("第一章", chapters[0]["body"])
         self.assertEqual(chapters[0]["body"], "江户时代的读书人面对汉文，发展出两种处理方式。")
 
+    def test_epub_leading_poem_title_is_preserved(self) -> None:
+        """Only the chapter heading is consumed; later leading headings stay.
+
+        Poetry collections commonly stack the section title (h1) and the first
+        poem title (h3) before the first line.  Dropping every leading heading
+        loses the poem title even though the Word fidelity gate still passes
+        against the already-truncated chapters.
+        """
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "book.epub"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(
+                    "META-INF/container.xml",
+                    '<?xml version="1.0"?><container><rootfiles>'
+                    '<rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+                )
+                archive.writestr(
+                    "OEBPS/content.opf",
+                    '<?xml version="1.0"?><package><manifest>'
+                    '<item id="c1" href="c1.xhtml"/></manifest>'
+                    '<spine><itemref idref="c1"/></spine></package>',
+                )
+                archive.writestr(
+                    "OEBPS/c1.xhtml",
+                    "<html><body><h1>诗（1920）</h1>"
+                    "<h3>小老头</h3>"
+                    "<p>你既无青春也无老年，</p>"
+                    "</body></html>",
+                )
+            chapters = kb_ingest.parse_epub_chapters(path)
+        self.assertEqual(len(chapters), 1)
+        self.assertEqual(chapters[0]["title"], "诗（1920）")
+        self.assertTrue(chapters[0]["body"].startswith("小老头"))
+        self.assertIn("你既无青春也无老年", chapters[0]["body"])
+
     def test_epub_ingest_round_trips_without_losing_text(self) -> None:
         """The whole EPUB path must pass the fidelity gate, not just parse."""
         import zipfile
