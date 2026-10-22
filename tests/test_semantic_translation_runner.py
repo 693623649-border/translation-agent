@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import MagicMock, patch
+import urllib.error
 
 from translation.semantic_translation_runner import (
     SemanticTranslationError,
+    SemanticRequestError,
+    SemanticResponseTruncatedError,
+    _deepseek_request,
     build_prompt,
     protect_tokens,
     restore_tokens,
@@ -139,14 +145,16 @@ class SemanticTranslationRunnerTests(unittest.TestCase):
                 units.append({"id": f"c-{sequence}", "chapter_id": "c", "sequence": sequence, "source_sha256": hashlib.sha256(source.encode()).hexdigest(), "source_markdown": source})
             path = root / "units.jsonl"
             path.write_text("".join(json.dumps(unit) + "\n" for unit in units))
+            calls = []
 
             def request(prompt: str) -> str:
+                calls.append(prompt)
                 if "⟦UNIT:c-1:START⟧" in prompt and "⟦UNIT:c-2:START⟧" in prompt:
                     return "malformed combined response"
                 unit_id = "c-1" if "⟦UNIT:c-1:START⟧" in prompt else "c-2"
                 return f"⟦UNIT:{unit_id}:START⟧\n中文译文。\n⟦UNIT:{unit_id}:END⟧"
 
-            report = translate_units(path, root / "out.jsonl", request=request, retries=1)
+            report = translate_units(path, root / "out.jsonl", request=request, retries=3)
             rows = [
                 json.loads(line)
                 for line in (root / "out.jsonl")
@@ -156,6 +164,104 @@ class SemanticTranslationRunnerTests(unittest.TestCase):
 
             self.assertEqual(report["unit_count"], 2)
             self.assertEqual([row["id"] for row in rows], ["c-1", "c-2"])
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(report["model_requests"], 3)
+            self.assertEqual(report["retry_requests"], 0)
+            self.assertEqual(report["split_batches"], 1)
+
+    def test_legacy_descendant_caches_resume_without_parent_requests(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            units = []
+            for sequence in range(1, 5):
+                source = f"A complete English source sentence {sequence}."
+                units.append({"id": f"c-{sequence}", "chapter_id": "c", "sequence": sequence, "source_sha256": hashlib.sha256(source.encode()).hexdigest(), "source_markdown": source})
+            path = root / "units.jsonl"
+            path.write_text("".join(json.dumps(unit) + "\n" for unit in units))
+
+            def request(prompt: str) -> str:
+                unit_id = next(unit["id"] for unit in units if f"⟦UNIT:{unit['id']}:START⟧" in prompt)
+                return f"⟦UNIT:{unit_id}:START⟧\n完整的中文译文。\n⟦UNIT:{unit_id}:END⟧"
+
+            translate_units(path, root / "before.jsonl", cache_dir=root / "cache", request=request, max_chars=1)
+            no_request = MagicMock(side_effect=AssertionError("cached units must not call the model"))
+            report = translate_units(path, root / "after.jsonl", cache_dir=root / "cache", request=no_request)
+            no_request.assert_not_called()
+            self.assertEqual((root / "before.jsonl").read_bytes(), (root / "after.jsonl").read_bytes())
+            self.assertEqual(report["model_requests"], 0)
+            self.assertEqual(report["cache_hits"], 1)
+
+            # A changed source hash invalidates only its own leaf cache.
+            units[-1]["source_markdown"] += " More context."
+            units[-1]["source_sha256"] = hashlib.sha256(units[-1]["source_markdown"].encode()).hexdigest()
+            path.write_text("".join(json.dumps(unit) + "\n" for unit in units))
+            one_request = MagicMock(wraps=request)
+            report = translate_units(path, root / "changed.jsonl", cache_dir=root / "cache", request=one_request)
+            self.assertEqual(report["model_requests"], 1)
+            self.assertIn("⟦UNIT:c-4:START⟧", one_request.call_args.args[0])
+
+    def test_interrupted_split_resumes_only_missing_child(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            units = []
+            for sequence in (1, 2):
+                source = f"A complete English source sentence {sequence}."
+                units.append({"id": f"c-{sequence}", "chapter_id": "c", "sequence": sequence, "source_sha256": hashlib.sha256(source.encode()).hexdigest(), "source_markdown": source})
+            path = root / "units.jsonl"
+            path.write_text("".join(json.dumps(unit) + "\n" for unit in units))
+
+            def request(prompt: str) -> str:
+                if prompt.count(":START⟧") > 1:
+                    return "broken combined response"
+                if "⟦UNIT:c-2:START⟧" in prompt:
+                    raise SemanticRequestError("service unavailable", retryable=False)
+                return "⟦UNIT:c-1:START⟧\n完整的中文译文。\n⟦UNIT:c-1:END⟧"
+
+            with self.assertRaisesRegex(SemanticRequestError, "service unavailable"):
+                translate_units(path, root / "out.jsonl", cache_dir=root / "cache", request=request)
+            self.assertFalse((root / "out.jsonl").exists())
+            resume = MagicMock(return_value="⟦UNIT:c-2:START⟧\n第二段中文译文。\n⟦UNIT:c-2:END⟧")
+            report = translate_units(path, root / "out.jsonl", cache_dir=root / "cache", request=resume)
+            self.assertEqual(report["model_requests"], 1)
+            self.assertNotIn("⟦UNIT:c-1:START⟧", resume.call_args.args[0])
+
+    def test_transport_failures_do_not_expand_into_split_requests(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            units = []
+            for sequence in (1, 2):
+                source = f"English source sentence {sequence}."
+                units.append({"id": f"c-{sequence}", "chapter_id": "c", "sequence": sequence, "source_sha256": hashlib.sha256(source.encode()).hexdigest(), "source_markdown": source})
+            path = root / "units.jsonl"
+            path.write_text("".join(json.dumps(unit) + "\n" for unit in units))
+            request = MagicMock(side_effect=SemanticRequestError("connection failed"))
+            with patch("translation.semantic_translation_runner.time.sleep"):
+                with self.assertRaisesRegex(SemanticTranslationError, "after 3 attempts"):
+                    translate_units(path, root / "out.jsonl", request=request, retries=3)
+            self.assertEqual(request.call_count, 3)
+            self.assertFalse((root / "out.jsonl").exists())
+
+    def test_permanent_http_error_fails_once_without_splitting(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = "A complete English sentence."
+            unit = {"id": "c-1", "chapter_id": "c", "sequence": 1, "source_sha256": hashlib.sha256(source.encode()).hexdigest(), "source_markdown": source}
+            path = root / "units.jsonl"
+            path.write_text(json.dumps(unit) + "\n")
+            request = _deepseek_request(api_key="local", base_url="http://localhost/v1", model="test", timeout=1)
+            failure = urllib.error.HTTPError("http://localhost/v1", 400, "bad request", {}, io.BytesIO(b"invalid token budget"))
+            with patch("urllib.request.urlopen", side_effect=failure) as http:
+                with self.assertRaisesRegex(SemanticRequestError, "HTTP 400"):
+                    translate_units(path, root / "out.jsonl", request=request)
+            self.assertEqual(http.call_count, 1)
+
+    def test_token_limit_finish_is_rejected_even_with_complete_markers(self) -> None:
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps({"choices": [{"finish_reason": "length", "message": {"content": "⟦UNIT:c-1:START⟧\n中文译文。\n⟦UNIT:c-1:END⟧"}}]}).encode()
+        request = _deepseek_request(api_key="local", base_url="http://localhost/v1", model="test", timeout=1)
+        with patch("urllib.request.urlopen", return_value=response):
+            with self.assertRaisesRegex(SemanticResponseTruncatedError, "finish_reason=length"):
+                request("source")
 
     def test_changed_marker_order_is_rejected(self) -> None:
         protected, tokens = protect_tokens("A[^a] B[^b]")

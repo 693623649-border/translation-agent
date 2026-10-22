@@ -38,6 +38,16 @@ class SemanticTranslationError(ValueError):
     pass
 
 
+class SemanticRequestError(SemanticTranslationError):
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+class SemanticResponseTruncatedError(SemanticTranslationError):
+    pass
+
+
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -265,6 +275,9 @@ def translate_units(
     retries: int = 3,
     progress: Callable[[int, int, bool], None] | None = None,
 ) -> dict[str, Any]:
+    started = time.perf_counter()
+    if retries < 1 or concurrency < 1:
+        raise SemanticTranslationError("retries and concurrency must be positive")
     if not provider.strip() or not prompt_profile.strip():
         raise SemanticTranslationError("provider and prompt_profile must not be empty")
     if thinking not in {"enabled", "disabled", "omit"}:
@@ -272,10 +285,8 @@ def translate_units(
     if not 0.0 <= temperature <= 2.0:
         raise SemanticTranslationError("temperature must be between 0 and 2")
     glossary = glossary or {}; units = _read_jsonl(units_path); batches = batch_units(units, max_chars=max_chars)
-    prepared = []
-    for index, batch in enumerate(batches):
-        prompt, protected = build_prompt(batch, target_language=target_language, glossary=glossary)
-        key = _batch_key(
+    def key_for(batch: list[dict[str, Any]]) -> str:
+        return _batch_key(
             batch,
             model=model,
             target_language=target_language,
@@ -286,7 +297,10 @@ def translate_units(
             thinking=thinking,
             temperature=temperature,
         )
-        prepared.append((index, batch, prompt, protected, key))
+    prepared = []
+    for index, batch in enumerate(batches):
+        prompt, protected = build_prompt(batch, target_language=target_language, glossary=glossary)
+        prepared.append((index, batch, prompt, protected, key_for(batch)))
     if request is None:
         rows = [
             {
@@ -307,8 +321,35 @@ def translate_units(
         _atomic_text(output_path, "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
         return {"status": "passed", "mode": "prepare", "unit_count": len(units), "batch_count": len(batches), "cache_hits": 0, "output": str(output_path.resolve())}
 
-    def execute(item: tuple[int, list[dict[str, Any]], str, list[tuple[str, tuple[str, ...]]], str]) -> tuple[int, list[dict[str, Any]], bool]:
+    # Legacy runs saved successful children without recording the failed parent.
+    cached_keys = {path.stem for path in cache_dir.glob("*.json")} if cache_dir else set()
+
+    def has_cached_descendant(batch: list[dict[str, Any]]) -> bool:
+        if not cached_keys or len(batch) < 2:
+            return False
+        midpoint = len(batch) // 2
+        return any(
+            key_for(child) in cached_keys or has_cached_descendant(child)
+            for child in (batch[:midpoint], batch[midpoint:])
+        )
+
+    def execute(item: tuple[int, list[dict[str, Any]], str, list[tuple[str, tuple[str, ...]]], str]) -> tuple[int, list[dict[str, Any]], bool, dict[str, int]]:
         index, batch, prompt, protected, key = item
+        counts = {"model_requests": 0, "retry_requests": 0, "split_batches": 0}
+
+        def split_batch(current_batch: list[dict[str, Any]], current_key: str) -> tuple[list[dict[str, Any]], bool]:
+            counts["split_batches"] += 1
+            if cache_dir and current_key not in cached_keys:
+                _atomic_text(cache_dir / f"{current_key}.json", json.dumps({"cache_key": current_key, "split": True}) + "\n")
+            midpoint = len(current_batch) // 2
+            rows: list[dict[str, Any]] = []
+            cached = True
+            for child in (current_batch[:midpoint], current_batch[midpoint:]):
+                child_prompt, child_protected = build_prompt(child, target_language=target_language, glossary=glossary)
+                child_rows, child_cached = run_batch(child, child_prompt, child_protected, key_for(child))
+                rows.extend(child_rows)
+                cached = cached and child_cached
+            return rows, cached
 
         def run_batch(
             current_batch: list[dict[str, Any]],
@@ -318,13 +359,33 @@ def translate_units(
         ) -> tuple[list[dict[str, Any]], bool]:
             cache_path = cache_dir / f"{current_key}.json" if cache_dir else None
             cached = bool(cache_path and cache_path.is_file())
+            cached_raw = None
+            if cached:
+                try:
+                    record = json.loads(cache_path.read_text(encoding="utf-8"))
+                    if record["cache_key"] != current_key:
+                        raise ValueError("cache key mismatch")
+                    split = record.get("split") is True and len(current_batch) > 1
+                    if not split:
+                        cached_raw = str(record["model_output"])
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    raise SemanticTranslationError(f"invalid batch cache {current_key}: {exc}") from exc
+                if split:
+                    return split_batch(current_batch, current_key)
+            elif has_cached_descendant(current_batch):
+                return split_batch(current_batch, current_key)
             last_error: Exception | None = None
+            parsing = False
             for attempt in range(1, retries + 1):
+                parsing = False
                 try:
                     if cached:
-                        raw = str(json.loads(cache_path.read_text(encoding="utf-8"))["model_output"])
+                        raw = cached_raw
                     else:
+                        counts["model_requests"] += 1
+                        counts["retry_requests"] += int(attempt > 1)
                         raw = request(current_prompt)
+                    parsing = True
                     values = _parse_batch(
                         raw,
                         current_protected,
@@ -332,6 +393,7 @@ def translate_units(
                         target_language=target_language,
                         glossary=glossary,
                     )
+                    parsing = False
                     if cache_path and not cached:
                         _atomic_text(cache_path, json.dumps({"cache_key": current_key, "model_output": raw}, ensure_ascii=False) + "\n")
                     rows = [
@@ -357,45 +419,39 @@ def translate_units(
                     last_error = exc
                     if cached:
                         raise SemanticTranslationError(f"invalid batch cache {current_key}: {exc}") from exc
+                    if isinstance(exc, SemanticRequestError) and not exc.retryable:
+                        raise
+                    # Split rejected multi-unit output instead of repeating the same prompt.
+                    if (parsing and len(current_batch) > 1) or isinstance(exc, SemanticResponseTruncatedError):
+                        break
                     if attempt < retries:
                         time.sleep(min(0.25 * (2 ** (attempt - 1)), 1.0))
 
-            if len(current_batch) > 1 and isinstance(last_error, SemanticTranslationError):
-                midpoint = len(current_batch) // 2
-                split_rows: list[dict[str, Any]] = []
-                split_cached = True
-                for child in (current_batch[:midpoint], current_batch[midpoint:]):
-                    child_prompt, child_protected = build_prompt(child, target_language=target_language, glossary=glossary)
-                    child_key = _batch_key(
-                        child,
-                        model=model,
-                        target_language=target_language,
-                        glossary=glossary,
-                        provider=provider,
-                        base_url=base_url,
-                        prompt_profile=prompt_profile,
-                        thinking=thinking,
-                        temperature=temperature,
-                    )
-                    child_rows, child_cached = run_batch(child, child_prompt, child_protected, child_key)
-                    split_rows.extend(child_rows)
-                    split_cached = split_cached and child_cached
-                return split_rows, split_cached
-            raise SemanticTranslationError(f"batch failed after {retries} attempts: {last_error}")
+            if len(current_batch) > 1 and (parsing or isinstance(last_error, SemanticResponseTruncatedError)):
+                return split_batch(current_batch, current_key)
+            raise SemanticTranslationError(f"batch {current_key} failed after {attempt} attempts: {last_error}")
 
         rows, cached = run_batch(batch, prompt, protected, key)
-        return index, rows, cached
+        return index, rows, cached, counts
 
     completed: dict[int, list[dict[str, Any]]] = {}; cache_hits = 0
+    totals = {"model_requests": 0, "retry_requests": 0, "split_batches": 0}
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as executor:
         futures = [executor.submit(execute, item) for item in prepared]
-        for future in as_completed(futures):
-            index, rows, cached = future.result(); completed[index] = rows; cache_hits += int(cached)
-            if progress is not None:
-                progress(len(completed), len(batches), cached)
+        try:
+            for future in as_completed(futures):
+                index, rows, cached, counts = future.result(); completed[index] = rows; cache_hits += int(cached)
+                for name, count in counts.items():
+                    totals[name] += count
+                if progress is not None:
+                    progress(len(completed), len(batches), cached)
+        except Exception:
+            for future in futures:
+                future.cancel()
+            raise
     results = [row for index in range(len(batches)) for row in completed[index]]
     _atomic_text(output_path, "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in results))
-    return {"status": "passed", "mode": "run", "unit_count": len(results), "batch_count": len(batches), "cache_hits": cache_hits, "output": str(output_path.resolve())}
+    return {"status": "passed", "mode": "run", "unit_count": len(results), "batch_count": len(batches), "cache_hits": cache_hits, **totals, "elapsed_seconds": round(time.perf_counter() - started, 3), "output": str(output_path.resolve())}
 
 
 def _deepseek_request(*, api_key: str, base_url: str, model: str, timeout: int, thinking: str = "disabled", temperature: float = 0.0, max_tokens: int = 4096) -> Callable[[str], str]:
@@ -429,11 +485,14 @@ def _deepseek_request(*, api_key: str, base_url: str, model: str, timeout: int, 
                 response_payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:1200]
-            raise SemanticTranslationError(f"DeepSeek HTTP {exc.code}: {detail}") from exc
+            raise SemanticRequestError(f"Translation HTTP {exc.code}: {detail}", retryable=exc.code in {408, 429} or exc.code >= 500) from exc
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            raise SemanticTranslationError(f"DeepSeek request failed: {exc}") from exc
+            raise SemanticRequestError(f"Translation request failed: {exc}") from exc
         try:
-            value = response_payload["choices"][0]["message"]["content"]
+            choice = response_payload["choices"][0]
+            if choice.get("finish_reason") == "length":
+                raise SemanticResponseTruncatedError("translation response truncated (finish_reason=length)")
+            value = choice["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise SemanticTranslationError("DeepSeek response has no message content") from exc
         if not isinstance(value, str) or not value.strip():
