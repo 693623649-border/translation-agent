@@ -36,28 +36,29 @@ def _load_spec(path: Path) -> RunSpec:
 
 
 def _spec_from_args(args: argparse.Namespace) -> RunSpec:
-    if getattr(args, "spec", None):
+    if args.spec:
         return _load_spec(args.spec)
+    # translate/apply/publish intentionally declare no positional source.
     source = getattr(args, "source", None)
     return RunSpec(
         source=source,
-        source_mode=getattr(args, "source_mode", "scanned-pdf"),
-        output_dir=getattr(args, "output_dir", "outputs/book"),
-        phase=getattr(args, "phase", "all"),
-        title=getattr(args, "title", None),
-        author=getattr(args, "author", None),
-        target_language=getattr(args, "target_language", "简体中文"),
-        config=getattr(args, "config", None),
-        recipe=getattr(args, "recipe", None),
-        targets=tuple(getattr(args, "target", ()) or ()),
-        translate=not getattr(args, "no_translate", False),
-        verify=not getattr(args, "no_verify", False),
+        source_mode=args.source_mode,
+        output_dir=args.output_dir,
+        phase=args.phase,
+        title=args.title,
+        author=args.author,
+        target_language=args.target_language,
+        config=args.config,
+        recipe=args.recipe,
+        targets=tuple(args.target),
+        translate=not args.no_translate,
+        verify=not args.no_verify,
         options={
-            "toc_source": getattr(args, "toc_source", "pipeline"),
-            "text_pdf_sort": getattr(args, "text_pdf_sort", False),
-            "text_pdf_reflow": getattr(args, "text_pdf_reflow", False),
-            "translation_profile": getattr(args, "translation_profile", None),
-            "glossary": str(args.glossary) if getattr(args, "glossary", None) else None,
+            "toc_source": args.toc_source,
+            "text_pdf_sort": args.text_pdf_sort,
+            "text_pdf_reflow": args.text_pdf_reflow,
+            "translation_profile": args.translation_profile,
+            "glossary": str(args.glossary) if args.glossary else None,
         },
     )
 
@@ -225,7 +226,7 @@ def run_pdf_spec(spec: RunSpec) -> dict[str, Any]:
             "release_ready": verifier_report.get("release_ready") is True,
             "source": verifier_report.get("source") or (str(source_path) if source_path else None),
             "source_sha256": current_source_sha256 or report_source_sha256,
-            "title": verifier_report.get("title") or getattr(spec, "title", None),
+            "title": verifier_report.get("title") or spec.title,
             "verification_node": current_verifier_node,
             "verification_source_bound_by_graph": True,
         }

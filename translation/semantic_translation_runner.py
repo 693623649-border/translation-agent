@@ -385,7 +385,22 @@ def translate_units(
                         counts["model_requests"] += 1
                         counts["retry_requests"] += int(attempt > 1)
                         raw = request(current_prompt)
-                    parsing = True
+                except SemanticResponseTruncatedError as exc:
+                    last_error = exc
+                    break
+                except (SemanticTranslationError, ConnectionError, TimeoutError) as exc:
+                    # Request boundary: retry transient transport failures. ConnectionError
+                    # covers http.client.RemoteDisconnected; PermissionError and other OSErrors
+                    # are not retried.
+                    last_error = exc
+                    if isinstance(exc, SemanticRequestError) and not exc.retryable:
+                        raise
+                    if attempt < retries:
+                        time.sleep(min(0.25 * (2 ** (attempt - 1)), 1.0))
+                    continue
+
+                parsing = True
+                try:
                     values = _parse_batch(
                         raw,
                         current_protected,
@@ -393,39 +408,40 @@ def translate_units(
                         target_language=target_language,
                         glossary=glossary,
                     )
-                    parsing = False
-                    if cache_path and not cached:
-                        _atomic_text(cache_path, json.dumps({"cache_key": current_key, "model_output": raw}, ensure_ascii=False) + "\n")
-                    rows = [
-                        {
-                            "schema_version": unit.get("schema_version", 1),
-                            "id": unit["id"],
-                            "chapter_id": unit["chapter_id"],
-                            "sequence": unit["sequence"],
-                            "source_sha256": unit["source_sha256"],
-                            "translated_markdown": value,
-                            "translation_provider": provider,
-                            "translation_base_url": base_url.rstrip("/"),
-                            "translation_model": model,
-                            "translation_prompt_profile": prompt_profile,
-                            "translation_thinking": thinking,
-                            "translation_temperature": temperature,
-                            "translation_cache_key": current_key,
-                        }
-                        for unit, value in zip(current_batch, values)
-                    ]
-                    return rows, cached
-                except Exception as exc:
+                except SemanticTranslationError as exc:
+                    # Parsing boundary: only defined validation/structure errors are retried
+                    # or split; internal AssertionError/KeyError propagate unchanged.
                     last_error = exc
                     if cached:
                         raise SemanticTranslationError(f"invalid batch cache {current_key}: {exc}") from exc
-                    if isinstance(exc, SemanticRequestError) and not exc.retryable:
-                        raise
                     # Split rejected multi-unit output instead of repeating the same prompt.
-                    if (parsing and len(current_batch) > 1) or isinstance(exc, SemanticResponseTruncatedError):
+                    if len(current_batch) > 1 or isinstance(exc, SemanticResponseTruncatedError):
                         break
                     if attempt < retries:
                         time.sleep(min(0.25 * (2 ** (attempt - 1)), 1.0))
+                    continue
+
+                if cache_path and not cached:
+                    _atomic_text(cache_path, json.dumps({"cache_key": current_key, "model_output": raw}, ensure_ascii=False) + "\n")
+                rows = [
+                    {
+                        "schema_version": unit.get("schema_version", 1),
+                        "id": unit["id"],
+                        "chapter_id": unit["chapter_id"],
+                        "sequence": unit["sequence"],
+                        "source_sha256": unit["source_sha256"],
+                        "translated_markdown": value,
+                        "translation_provider": provider,
+                        "translation_base_url": base_url.rstrip("/"),
+                        "translation_model": model,
+                        "translation_prompt_profile": prompt_profile,
+                        "translation_thinking": thinking,
+                        "translation_temperature": temperature,
+                        "translation_cache_key": current_key,
+                    }
+                    for unit, value in zip(current_batch, values)
+                ]
+                return rows, cached
 
             if len(current_batch) > 1 and (parsing or isinstance(last_error, SemanticResponseTruncatedError)):
                 return split_batch(current_batch, current_key)

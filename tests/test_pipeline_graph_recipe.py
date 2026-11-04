@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from pipeline_graph import NodeResult, NodeSpec
 from pipeline_graph.recipe import (
@@ -40,6 +40,15 @@ class _FakeEntryPoint:
     def load(self):
         self.load_count += 1
         return self.provider
+
+
+def _fake_entry_points(*entry_points):
+    """Emulate the standard library's keyword-selecting entry_points API."""
+
+    def select(group=None):
+        return tuple(point for point in entry_points if group is None or point.group == group)
+
+    return MagicMock(side_effect=select)
 
 
 class RecipeParsingTests(unittest.TestCase):
@@ -254,10 +263,11 @@ class NodeRegistryTests(unittest.TestCase):
             }
         )
 
+        discover = _fake_entry_points(entry_point)
         with patch(
             "pipeline_graph.recipe.importlib_metadata.entry_points",
-            return_value=(entry_point,),
-        ) as discover:
+            new=discover,
+        ):
             with self.assertRaises(PluginNotAllowedError):
                 registry.prepare_graph(recipe)
             self.assertEqual(entry_point.load_count, 0)
@@ -285,7 +295,7 @@ class NodeRegistryTests(unittest.TestCase):
         registry = NodeRegistry()
         with patch(
             "pipeline_graph.recipe.importlib_metadata.entry_points",
-            return_value=(wrong_group,),
+            new=_fake_entry_points(wrong_group),
         ):
             with self.assertRaises(PluginNotFoundError):
                 registry.load_plugins(
@@ -306,7 +316,7 @@ class NodeRegistryTests(unittest.TestCase):
         registry = NodeRegistry([core])
         with patch(
             "pipeline_graph.recipe.importlib_metadata.entry_points",
-            return_value=(entry_point,),
+            new=_fake_entry_points(entry_point),
         ):
             with self.assertRaises(PluginRegistrationError):
                 registry.load_plugins(

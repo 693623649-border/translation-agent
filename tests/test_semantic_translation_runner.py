@@ -299,6 +299,60 @@ class SemanticTranslationRunnerTests(unittest.TestCase):
             self.assertFalse((root / "translated.jsonl").exists())
             self.assertFalse((root / "cache").exists())
 
+    def test_cache_write_failure_after_valid_response_is_not_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = "A complete English sentence."
+            unit = {
+                "id": "c-1",
+                "chapter_id": "c",
+                "sequence": 1,
+                "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+                "source_markdown": source,
+            }
+            units = root / "units.jsonl"
+            units.write_text(json.dumps(unit) + "\n", encoding="utf-8")
+            request = MagicMock(return_value="⟦UNIT:c-1:START⟧\n完整的中文译文。\n⟦UNIT:c-1:END⟧")
+
+            with patch(
+                "translation.semantic_translation_runner._atomic_text",
+                side_effect=PermissionError("cache is read-only"),
+            ):
+                with self.assertRaisesRegex(PermissionError, "cache is read-only"):
+                    translate_units(
+                        units,
+                        root / "out.jsonl",
+                        cache_dir=root / "cache",
+                        request=request,
+                        retries=3,
+                    )
+
+            self.assertEqual(request.call_count, 1)
+
+    def test_internal_parse_assertion_propagates_without_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = "A complete English sentence."
+            unit = {
+                "id": "c-1",
+                "chapter_id": "c",
+                "sequence": 1,
+                "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+                "source_markdown": source,
+            }
+            units = root / "units.jsonl"
+            units.write_text(json.dumps(unit) + "\n", encoding="utf-8")
+            request = MagicMock(return_value="unused")
+
+            with patch(
+                "translation.semantic_translation_runner._parse_batch",
+                side_effect=AssertionError("internal invariant"),
+            ):
+                with self.assertRaisesRegex(AssertionError, "internal invariant"):
+                    translate_units(units, root / "out.jsonl", request=request, retries=3)
+
+            self.assertEqual(request.call_count, 1)
+
     def test_cache_identity_includes_provider_endpoint_and_prompt_settings(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

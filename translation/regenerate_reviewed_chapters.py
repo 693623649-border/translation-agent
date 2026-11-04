@@ -704,36 +704,41 @@ def translate_unit(
         if cached is not None:
             return cached
     prompt, system = translation_prompt(unit)
+    # Transport retries and permanent-server-error classification live in the
+    # client; only the defined output validation is retried here.
+    response = client.chat_text(
+        prompt,
+        system=system,
+        max_tokens=min(32768, max(4096, len(unit.source) * 4)),
+    )
     failures: list[str] = []
     for attempt in range(1, 4):
         try:
-            response = client.chat_text(
-                prompt,
-                system=system,
-                max_tokens=min(32768, max(4096, len(unit.source) * 4)),
-            )
             values = parse_unit_output(unit, response)
-            write_json(
-                cache_path,
-                {
-                    "schema_version": 1,
-                    "prompt_version": REVIEW_PROMPT_VERSION,
-                    "provider": profile.provider,
-                    "model": profile.model,
-                    "source_sha256": unit_digest(unit, profile),
-                    "kind": unit.kind,
-                    "index": unit.index,
-                    "markers": list(unit.markers),
-                    "translations": values,
-                },
-            )
-            return values
-        except Exception as exc:  # semantic failures are safe to retry
+            break
+        except ValueError as exc:
             failures.append(f"attempt {attempt}: {exc}")
-    raise RuntimeError(
-        f"Translation unit {unit.kind}-{unit.index} failed validation: "
-        + " | ".join(failures)
+    else:
+        raise RuntimeError(
+            f"Translation unit {unit.kind}-{unit.index} failed validation: "
+            + " | ".join(failures)
+        )
+    # Persistence and provenance errors propagate instead of re-requesting.
+    write_json(
+        cache_path,
+        {
+            "schema_version": 1,
+            "prompt_version": REVIEW_PROMPT_VERSION,
+            "provider": profile.provider,
+            "model": profile.model,
+            "source_sha256": unit_digest(unit, profile),
+            "kind": unit.kind,
+            "index": unit.index,
+            "markers": list(unit.markers),
+            "translations": values,
+        },
     )
+    return values
 
 
 def restore_references(text: str) -> str:

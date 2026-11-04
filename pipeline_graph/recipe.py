@@ -412,16 +412,7 @@ class NodeRegistry:
 
     @staticmethod
     def _entry_points() -> tuple[Any, ...]:
-        discovered = importlib_metadata.entry_points()
-        if hasattr(discovered, "select"):
-            return tuple(discovered.select(group=ENTRY_POINT_GROUP))
-        if isinstance(discovered, Mapping):  # pragma: no cover - old Python API
-            return tuple(discovered.get(ENTRY_POINT_GROUP, ()))
-        return tuple(
-            item
-            for item in discovered
-            if getattr(item, "group", None) == ENTRY_POINT_GROUP
-        )
+        return tuple(importlib_metadata.entry_points(group=ENTRY_POINT_GROUP))
 
     def load_plugins(
         self,

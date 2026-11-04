@@ -399,7 +399,7 @@ def _hits_payload(hits: Sequence[Any], *, source_paths=None, default_source=None
     metadata = {}
     rows = []
     for hit in hits:
-        source = (source_paths or {}).get(getattr(hit, "book", ""), default_source)
+        source = (source_paths or {}).get(hit.book, default_source)
         if source and source not in metadata:
             metadata[source] = load_metadata_sidecar(source)
         book_metadata = metadata.get(source, {}).get(hit.id, {})
@@ -410,12 +410,12 @@ def _hits_payload(hits: Sequence[Any], *, source_paths=None, default_source=None
             "chapter_order": hit.chapter_order,
             "score": hit.score,
             "retrieval_mode": hit.retrieval_mode,
-            "book": getattr(hit, "book", ""),
-            "book_title": book_metadata.get("book_title") or getattr(hit, "book", ""),
+            "book": hit.book,
+            "book_title": book_metadata.get("book_title") or hit.book,
             "author": book_metadata.get("author", ""),
             "source_path": str(source or ""),
-            "duplicate_sources": list(getattr(hit, "duplicate_sources", ())),
-            "channels": getattr(hit, "channels", ""),
+            "duplicate_sources": list(hit.duplicate_sources),
+            "channels": hit.channels,
             "content": hit.content,
         })
     return rows
@@ -432,10 +432,10 @@ def _command_retrieve(args: argparse.Namespace, stdout: TextIO) -> int:
         multi_sources = [(path.parent.relative_to(root).as_posix(), path) for path in discovered]
     # Explicit --mode wins; the legacy --semantic flag keeps its meaning;
     # otherwise default to hybrid ranking per the retrieval plan.
-    mode = getattr(args, "mode", None) or ("semantic" if args.semantic else "hybrid")
+    mode = args.mode or ("semantic" if args.semantic else "hybrid")
 
     if multi_sources is not None:
-        if getattr(args, "book", None):
+        if args.book:
             wanted = [name.casefold() for name in args.book]
             exact_labels = {label.casefold() for label, _ in multi_sources}
             multi_sources = [
@@ -445,8 +445,8 @@ def _command_retrieve(args: argparse.Namespace, stdout: TextIO) -> int:
             ]
             if not multi_sources:
                 raise RagError(f"No workspace matches --book {sorted(args.book)}")
-        per_book_cap = max(0, int(getattr(args, "per_book_cap", 3) or 0)) or None
-        route_option = getattr(args, "auto_route", None)
+        per_book_cap = max(0, int(args.per_book_cap or 0)) or None
+        route_option = args.auto_route
         auto_route = False if route_option is None else bool(route_option)
         provider_kwargs = (
             {"api_key_env": args.api_key_env, "base_url": args.base_url}
@@ -459,7 +459,7 @@ def _command_retrieve(args: argparse.Namespace, stdout: TextIO) -> int:
             mode=mode,
             top_k=args.top_k,
             max_chars=args.max_chars,
-            candidate_depth=int(getattr(args, "candidate_depth", 30) or 30),
+            candidate_depth=int(args.candidate_depth or 30),
             per_book_cap=per_book_cap,
             apparatus_weight=args.apparatus_weight,
             chapter_ids=set(args.chapter_id) if args.chapter_id else None,
@@ -478,7 +478,7 @@ def _command_retrieve(args: argparse.Namespace, stdout: TextIO) -> int:
                 ),
                 "requested_mode": mode,
                 "workspaces": context.diagnostics["multi_book"],
-                "books": sorted(set(args.book)) if getattr(args, "book", None) else [],
+                "books": sorted(set(args.book)) if args.book else [],
                 "routing": {"automatic": auto_route, "inferred_books": []},
                 "per_book_cap": per_book_cap,
                 "semantic_requested": mode in ("semantic", "hybrid"),
@@ -502,20 +502,20 @@ def _command_retrieve(args: argparse.Namespace, stdout: TextIO) -> int:
         if mode in ("semantic", "hybrid")
         else None
     )
-    per_book_cap = max(0, int(getattr(args, "per_book_cap", 3) or 0)) or None
+    per_book_cap = max(0, int(args.per_book_cap or 0)) or None
     inferred_routes = {"book_ids": frozenset(), "authors": frozenset()}
-    route_option = getattr(args, "auto_route", None)
+    route_option = args.auto_route
     auto_route = True if route_option is None else bool(route_option)
     if auto_route and not args.book and not args.author:
         inferred_routes = knowledge_base.infer_query_routes(args.query)
     filters = {
         "book_ids": (
             set(args.book)
-            if getattr(args, "book", None)
+            if args.book
             else set(inferred_routes["book_ids"]) or None
         ),
-        "authors": set(getattr(args, "author", None) or []) or None,
-        "languages": set(getattr(args, "language", None) or []) or None,
+        "authors": set(args.author) or None,
+        "languages": set(args.language) or None,
     }
     semantic_error: str | None = None
     try:
@@ -530,7 +530,7 @@ def _command_retrieve(args: argparse.Namespace, stdout: TextIO) -> int:
             embedding_provider=provider,
             mode=mode,
             per_book_cap=per_book_cap,
-            candidate_depth=int(getattr(args, "candidate_depth", 30) or 30),
+            candidate_depth=int(args.candidate_depth or 30),
             apparatus_weight=args.apparatus_weight,
             **filters,
         )
@@ -556,7 +556,7 @@ def _command_retrieve(args: argparse.Namespace, stdout: TextIO) -> int:
                 context.hits[0].retrieval_mode if context.hits else mode
             ),
             "requested_mode": mode,
-            "books": sorted(set(args.book)) if getattr(args, "book", None) else [],
+            "books": sorted(set(args.book)) if args.book else [],
             "routing": {
                 "automatic": auto_route,
                 "inferred_books": sorted(inferred_routes["book_ids"]),
