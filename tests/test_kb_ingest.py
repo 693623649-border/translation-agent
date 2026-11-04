@@ -549,7 +549,6 @@ class DocxInspectionTests(unittest.TestCase):
 
         self.assertEqual(package["explicit_page_breaks"], 1)
         self.assertEqual(package["line_breaks"], [])
-        self.assertEqual(kb_ingest.cover_prefix(package["paragraphs"]), "书名\n作者")
         body = kb_ingest._docx_body_only(package["paragraphs"])
         self.assertEqual([p["text"] for p in body], ["第一章", "正文。"])
 

@@ -19,7 +19,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUTPUTS = REPO_ROOT / "outputs"
-KB_FILES = ("knowledge_base.jsonl", "knowledge_base.rag.json", "knowledge_base.vectors.jsonl")
 
 
 def _load_json(path: Path) -> dict | list | None:

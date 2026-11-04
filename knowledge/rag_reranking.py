@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 from knowledge.rag_knowledge_base import RagHit, RagProviderError
@@ -108,21 +108,3 @@ class OpenAICompatibleReranker:
                 # Do not expose provider response bodies or credentials in diagnostics.
                 raise RagProviderError(f"Reranking failed ({type(exc).__name__})") from exc
         return sorted(hits, key=lambda hit: -scored[hit.id])
-
-
-def load_query_aliases(path: str | os.PathLike[str] | None) -> dict[str, list[str]]:
-    """Read reviewed equivalences; related-but-different concepts do not belong here."""
-    if path is None:
-        return {}
-    with open(path, encoding="utf-8") as handle:
-        value = json.load(handle)
-    if not isinstance(value, Mapping):
-        raise ValueError("Query aliases must be a JSON object")
-    output: dict[str, list[str]] = {}
-    for term, aliases in value.items():
-        if not isinstance(term, str) or not term.strip() or not isinstance(aliases, list):
-            raise ValueError("Each alias term must map to a list")
-        if any(not isinstance(alias, str) or not alias.strip() for alias in aliases):
-            raise ValueError("Query aliases must be non-empty strings")
-        output[term] = list(dict.fromkeys(aliases))
-    return output

@@ -174,7 +174,7 @@ content_sha256, source_path, source_row_id, source_metadata, apparatus_weight`�
    使"改了语料但忘了重建索引"变成显式错误而不是静默错配。
 5. **向量重建是内容寻址增量的。**`build_embedding_index` 按
    `sha256(title + content)` 命中 `.embedding-cache.json`（`knowledge/rag_knowledge_base.py:795-811`），
-   只对缺失批次调 API；`rag_indexing` 的相同重建会保留向量文件。
+   只对缺失批次调 API。
 6. **检索分层与角色降权是有依据的。**reader/pages/archive 三档、apparatus 权重
    在排序**内部**生效（`knowledge/global_knowledge_base.py:612-617`、`knowledge/rag_knowledge_base.py:1483-1486`），
    避免了"先截断后降权"的经典错误；测试同时锁定了有/无 sidecar 两种结果。

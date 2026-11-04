@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import json
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Sequence
 
 from knowledge.rag_knowledge_base import RagHit, RagProviderError
-from knowledge.rag_reranking import OpenAICompatibleReranker, load_query_aliases
+from knowledge.rag_reranking import OpenAICompatibleReranker
 
 
 def _hit(identifier: str, title: str = "段落", content: str = "内容") -> RagHit:
@@ -162,42 +160,6 @@ class OpenAICompatibleRerankerTests(unittest.TestCase):
         reranker = OpenAICompatibleReranker(model="m", api_key_env="NO_SUCH_KEY")
         with self.assertRaises(RagProviderError):
             reranker.rerank("问题", [_hit("a")])
-
-
-class LoadQueryAliasesTests(unittest.TestCase):
-    def test_none_returns_empty_mapping(self) -> None:
-        self.assertEqual(load_query_aliases(None), {})
-
-    def test_loads_and_dedupes_aliases(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "aliases.json"
-            path.write_text(
-                json.dumps(
-                    {"交换模式": ["交換様式", "modes of exchange"], "x": ["x", "x"]},
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
-            )
-            self.assertEqual(
-                load_query_aliases(path),
-                {"交换模式": ["交換様式", "modes of exchange"], "x": ["x"]},
-            )
-
-    def test_rejects_malformed_files(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            not_object = root / "a.json"
-            not_object.write_text("[]", encoding="utf-8")
-            with self.assertRaises(ValueError):
-                load_query_aliases(not_object)
-            bad_values = root / "b.json"
-            bad_values.write_text('{"t": "not-a-list"}', encoding="utf-8")
-            with self.assertRaises(ValueError):
-                load_query_aliases(bad_values)
-            empty_alias = root / "c.json"
-            empty_alias.write_text('{"t": [""]}', encoding="utf-8")
-            with self.assertRaises(ValueError):
-                load_query_aliases(empty_alias)
 
 
 if __name__ == "__main__":

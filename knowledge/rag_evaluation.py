@@ -166,8 +166,3 @@ def evaluate_retrieval(knowledge_base: Any, cases: Sequence[Mapping], *,
             "summary": _summary(rows), "categories": {category: _summary([row for row in rows if row["category"] == category])
                                                        for category in sorted({row["category"] for row in rows})},
             "queries": rows}
-
-
-def evaluate_corpus_growth(corpora: Mapping[str, Any], cases: Sequence[Mapping], **options: Any) -> dict:
-    """Compare the same annotations against explicitly selected corpus stages."""
-    return {str(name): evaluate_retrieval(corpus, cases, **options) for name, corpus in corpora.items()}

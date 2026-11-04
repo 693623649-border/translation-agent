@@ -27,7 +27,6 @@ from knowledge.rag_knowledge_base import (
     zhipu_embedding_enabled,
 )
 from frontend.translation_agent_api import (
-    build_knowledge_base_embedding_index,
     retrieve_knowledge_base_context,
 )
 
@@ -286,8 +285,8 @@ class RagKnowledgeBaseTests(unittest.TestCase):
         self._write()
         provider = FakeEmbeddingProvider()
 
-        metadata = build_knowledge_base_embedding_index(
-            self.tempdir.name,
+        metadata = build_embedding_index(
+            self.knowledge_path,
             provider,
         )
         context = retrieve_knowledge_base_context(

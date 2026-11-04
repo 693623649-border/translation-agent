@@ -38,7 +38,6 @@ BACKENDS = {
     "paddleocr": PADDLEOCR_ROOT,
     "xiaomi-ocr": XIAOMI_OCR_ROOT,
 }
-PADDLEOCR_IO_ROOT = PADDLEOCR_ROOT / "io"
 MANIFEST_NAME = "local_paddleocr_job.json"
 SCRIPT_VERSION = 3
 

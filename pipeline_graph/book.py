@@ -225,12 +225,7 @@ class PreparedBookGraph:
         )
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+_sha256_file = legacy._sha256_file
 
 
 def _files_digest(paths: Iterable[Path]) -> str:
@@ -780,29 +775,6 @@ def _safe_endpoint(value: Any) -> str:
         # An opaque/invalid endpoint must never be serialized verbatim because
         # it may contain an embedded bearer token.
         return f"opaque-sha256:{stable_fingerprint(raw)}"
-
-
-def _ocr_segmentation_semantics() -> dict[str, Any]:
-    split_value = os.getenv("CODING_PLAN_SPLIT_SPREADS", "1").strip().lower()
-    return {
-        "split_spreads": split_value not in {"0", "false", "no", "off"},
-        "vertical_page_rows": max(
-            1,
-            int(os.getenv("CODING_PLAN_VERTICAL_PAGE_ROWS", "1")),
-        ),
-        "vertical_page_columns": max(
-            1,
-            int(os.getenv("CODING_PLAN_VERTICAL_PAGE_COLUMNS", "1")),
-        ),
-        "minimum_ocr_chars": max(
-            0,
-            int(os.getenv("CODING_PLAN_MIN_OCR_CHARS", "0")),
-        ),
-        "spread_segments": max(
-            2,
-            int(os.getenv("CODING_PLAN_SPREAD_SEGMENTS", "2")),
-        ),
-    }
 
 
 def _ocr_stage_semantics(args: Any) -> dict[str, Any]:
@@ -3231,19 +3203,6 @@ def _selected_publishers(args: Any, disabled: frozenset[str]) -> frozenset[str]:
     return frozenset(selected - set(disabled))
 
 
-def _requested_publication_artifacts(args: Any) -> frozenset[str]:
-    artifacts: set[str] = set()
-    if not args.no_kb:
-        artifacts.add(ART_KB)
-    if not args.no_epub:
-        artifacts.add(ART_EPUB)
-    if not args.no_docx:
-        artifacts.add(ART_DOCX)
-    if not args.no_bookmarked_pdf:
-        artifacts.add(ART_REFERENCE_PDF)
-    return frozenset(artifacts)
-
-
 def _secret_redaction_values(args: Any) -> tuple[str, ...]:
     values: set[str] = set()
     for field_name in ("api_key", "ocr_api_key", "translation_api_key"):
@@ -3951,20 +3910,3 @@ def prepare_book_graph(
     )
     prepared.plan()
     return prepared
-
-
-def run_book_graph(
-    pipeline_argv: Iterable[str],
-    *,
-    options: BookGraphOptions | None = None,
-    recipe: Recipe | None = None,
-    plugin_allowlist: Iterable[str] = (),
-) -> GraphRunResult:
-    """Prepare and execute a graph-backed legacy pipeline request."""
-
-    return prepare_book_graph(
-        pipeline_argv,
-        options=options,
-        recipe=recipe,
-        plugin_allowlist=plugin_allowlist,
-    ).execute()

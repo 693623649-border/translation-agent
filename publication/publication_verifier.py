@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterable
 from xml.etree import ElementTree as ET
 
 import knowledge.rag_knowledge_base as rag_knowledge_base
+from publication.language_detection import detect_language
 from publication.publication_semantics import (
     count_ellipsis_runs,
     markdown_footnote_contract_sha256,
@@ -719,30 +720,6 @@ def _docx_style_signature(fragments: Iterable[str]) -> str:
     return "".join(re.sub(r"\s+", "", fragment) for fragment in fragments)
 
 
-def _detect_language(value: str) -> str:
-    """Mirror the pipeline's deterministic page-language classifier."""
-
-    han = len(re.findall(r"[\u3400-\u9fff]", value))
-    kana = len(re.findall(r"[\u3040-\u30ff]", value))
-    hangul = len(re.findall(r"[\uac00-\ud7af]", value))
-    cyrillic = len(re.findall(r"[\u0400-\u04ff]", value))
-    latin = len(re.findall(r"[A-Za-z]", value))
-    significant = han + kana + hangul + cyrillic + latin
-    if significant < 12:
-        return "unknown"
-    if kana >= 5 and kana / max(1, han + kana) >= 0.08:
-        return "ja"
-    if hangul >= max(5, significant * 0.2):
-        return "ko"
-    if cyrillic >= max(5, significant * 0.25):
-        return "ru"
-    if han >= max(8, latin * 0.35):
-        return "zh"
-    if latin >= max(8, significant * 0.6):
-        return "en"
-    return "other"
-
-
 def _markdown_visible_text(markdown_text: str) -> str:
     # Mirror the release layer's trailing-page-number discard
     # (``discard_trailing_printed_page``) so EPUB/Word verification compares
@@ -1124,7 +1101,7 @@ def _check_checkpoints(context: _VerificationContext) -> dict[str, Any]:
             effective_text = proofread_text
         language = str(payload.get("language") or "").lower()
         if language in {"", "unknown"}:
-            language = _detect_language(effective_text)
+            language = detect_language(effective_text)
         if (
             not context.require_translation
             or page_number not in published_unreviewed_pages

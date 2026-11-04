@@ -8,7 +8,6 @@ from typing import Sequence
 
 from ingestion.book_pipeline import write_knowledge_base
 from knowledge.rag_evaluation import (
-    evaluate_corpus_growth,
     evaluate_retrieval,
     load_evaluation_cases,
     validate_evaluation_cases,
@@ -161,45 +160,6 @@ class EvaluateRetrievalTests(unittest.TestCase):
             evaluate_retrieval(kb, cases, candidate_depth=0)
         with self.assertRaises(ValueError):
             evaluate_retrieval(kb, cases, candidate_depth=2, top_k=5)
-
-    def test_corpus_growth_compares_named_stages(self) -> None:
-        other_rows = [
-            {
-                "id": "d" * 40,
-                "title": "干涉实验",
-                "chapter_id": "chapter-1",
-                "chapter_order": 1,
-                "content": "双缝干涉实验显示量子叠加的波动图样。",
-            }
-        ]
-        other_path = self.root / "other" / "knowledge_base.jsonl"
-        other_path.parent.mkdir()
-        write_knowledge_base(other_path, other_rows)
-        initialize_rag_manifest(other_path)
-        cases = [
-            {
-                "id": "q1",
-                "query": "量子叠加",
-                "category": "concept",
-                "relevant_ids": ["a" * 40, "d" * 40],
-            }
-        ]
-        report = evaluate_corpus_growth(
-            {
-                "single": self.kb_path,
-                "grown": other_path,
-            },
-            cases,
-            mode="lexical",
-            candidate_depth=10,
-            top_k=5,
-        )
-        self.assertEqual(sorted(report), ["grown", "single"])
-        self.assertEqual(report["single"]["summary"]["query_count"], 1)
-        single_rate = report["single"]["summary"]["metrics"]["final_hit_at_k"]
-        grown_rate = report["grown"]["summary"]["metrics"]["final_hit_at_k"]
-        self.assertIsNotNone(single_rate)
-        self.assertIsNotNone(grown_rate)
 
 
 if __name__ == "__main__":

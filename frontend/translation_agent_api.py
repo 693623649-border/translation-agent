@@ -3,17 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from ingestion.book_pipeline import (
-    build_parser,
-    main,
-    output_status,
-    resolve_expected_ocr_model_exact,
-    resolve_expected_ocr_model_prefix,
-    resolve_expected_translation_identity,
-    resolve_proofread_identity,
-    resolve_toc_api_base,
-)
-from orchestration.pipeline_profiles import load_pipeline_profiles
 from pipeline_graph import GraphRunResult, Recipe, load_recipe
 from pipeline_graph.book import (
     BookGraphConfigurationError,
@@ -23,15 +12,11 @@ from pipeline_graph.book import (
     NODE_TOC_OUTLINE,
     PreparedBookGraph,
     prepare_book_graph,
-    semantic_status_for_args,
 )
 from knowledge.rag_knowledge_base import (
     EmbeddingProvider,
     RagContext,
-    RagEmbeddingMetadata,
     RagKnowledgeBase,
-    ZhipuEmbeddingProvider,
-    build_embedding_index,
     retrieve_hybrid_context,
 )
 
@@ -161,17 +146,6 @@ class RunRequest:
 
 
 @dataclass(frozen=True)
-class RunResult:
-    exit_code: int
-    output_dir: Path
-    status: dict
-
-    @property
-    def ok(self) -> bool:
-        return self.exit_code == 0
-
-
-@dataclass(frozen=True)
 class GraphRunRequest:
     """Graph controls layered over a backward-compatible :class:`RunRequest`.
 
@@ -255,74 +229,6 @@ class GraphRunRequest:
         )
 
 
-def status_for_request(request: RunRequest) -> dict:
-    """Read checkpoint status using the request's selected model identity."""
-
-    argv = request.to_argv()
-    output_dir = Path(request.output_dir).expanduser().resolve()
-    expected_identity = None
-    expected_proofread_identity = None
-    expected_ocr_prefix = request.required_ocr_model_prefix
-    expected_ocr_exact = None
-    if output_dir.exists():
-        args = build_parser().parse_args(argv)
-        toc_profile = None
-        proofread_profile = None
-        translation_profile = None
-        if args.config:
-            profiles = load_pipeline_profiles(args.config)
-            ocr_profile = profiles.for_stage("ocr", args.ocr_profile)
-            toc_profile = profiles.for_stage("toc", args.toc_profile)
-            proofread_profile = profiles.for_stage(
-                "proofread",
-                args.proofread_profile,
-            )
-            translation_profile = profiles.for_stage(
-                "translation",
-                args.translation_profile,
-            )
-            expected_ocr_prefix = resolve_expected_ocr_model_prefix(
-                args,
-                ocr_profile,
-            )
-            expected_ocr_exact = resolve_expected_ocr_model_exact(
-                args,
-                ocr_profile,
-            )
-        else:
-            expected_ocr_exact = resolve_expected_ocr_model_exact(args)
-        expected_identity = resolve_expected_translation_identity(
-            args,
-            toc_profile=toc_profile,
-            translation_profile=translation_profile,
-        )
-        expected_proofread_identity = resolve_proofread_identity(
-            args,
-            glm_api_base=resolve_toc_api_base(args, toc_profile=toc_profile),
-            profile=proofread_profile,
-        )
-    if output_dir.exists():
-        status = output_status(
-            output_dir,
-            expected_translation_identity=expected_identity,
-            expected_proofread_identity=expected_proofread_identity,
-            expected_ocr_model_prefix=expected_ocr_prefix,
-            expected_ocr_model_exact=expected_ocr_exact,
-        )
-        status.update(semantic_status_for_args(output_dir, args))
-        return status
-    return {}
-
-
-def run_book(request: RunRequest) -> RunResult:
-    """Run one pipeline request without accepting or serializing raw API keys."""
-
-    exit_code = main(request.to_argv())
-    output_dir = Path(request.output_dir).expanduser().resolve()
-    status = status_for_request(request)
-    return RunResult(exit_code=exit_code, output_dir=output_dir, status=status)
-
-
 def prepare_graph(request: GraphRunRequest) -> PreparedBookGraph:
     """Resolve a replaceable graph without executing any pipeline node."""
 
@@ -335,34 +241,10 @@ def prepare_graph(request: GraphRunRequest) -> PreparedBookGraph:
     )
 
 
-def plan_graph(request: GraphRunRequest) -> tuple[str, ...]:
-    """Return the dependency-ordered node names for a graph request."""
-
-    return tuple(node.name for node in prepare_graph(request).plan())
-
-
 def run_graph(request: GraphRunRequest) -> GraphRunResult:
     """Execute a graph request with resumable node fingerprints."""
 
     return prepare_graph(request).execute()
-
-
-def build_knowledge_base_embedding_index(
-    output_dir: Path | str,
-    provider: EmbeddingProvider | None = None,
-    *,
-    batch_size: int = 64,
-) -> RagEmbeddingMetadata:
-    """Attach an embedding provider to one published RAG knowledge base."""
-
-    knowledge_base_path = (
-        Path(output_dir).expanduser().resolve() / "knowledge_base.jsonl"
-    )
-    return build_embedding_index(
-        knowledge_base_path,
-        provider or ZhipuEmbeddingProvider(),
-        batch_size=batch_size,
-    )
 
 
 def retrieve_knowledge_base_context(

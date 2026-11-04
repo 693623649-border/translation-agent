@@ -8,11 +8,9 @@ from pathlib import Path
 from docx import Document
 from publication.docx_translation import (
     DocxTranslationError,
-    clean_running_heads,
     needs_translation,
     strip_running_heads,
     translate_docx,
-    verify_translated_docx,
 )
 
 
@@ -58,33 +56,6 @@ class RunningHeadTests(unittest.TestCase):
         cleaned, count = strip_running_heads(text)
         self.assertEqual(count, 0)
         self.assertEqual(cleaned, text)
-
-
-class CleanRunningHeadsTests(unittest.TestCase):
-    def test_cleans_every_paragraph_without_a_model(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "book.docx"
-            document = Document()
-            document.add_heading("序章", level=1)
-            document.add_paragraph("正文。7 序文 世界系这一亡灵……接下来的内容。")
-            document.add_paragraph("这一段没有页眉。")
-            document.save(str(path))
-
-            report = clean_running_heads(path)
-
-            self.assertEqual(report["status"], "passed")
-            self.assertEqual(report["heads_removed"], 1)
-            body = [p.text for p in Document(str(path)).paragraphs]
-            self.assertNotIn("序文", "".join(body))
-            self.assertIn("这一段没有页眉。", body)
-
-    def test_reports_nothing_to_do(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "book.docx"
-            document = Document()
-            document.add_paragraph("干净的正文，没有页眉。")
-            document.save(str(path))
-            self.assertEqual(clean_running_heads(path)["status"], "nothing_to_do")
 
 
 class NeedsTranslationTests(unittest.TestCase):
@@ -190,9 +161,16 @@ class TranslateDocxTests(unittest.TestCase):
     def test_verify_reports_remaining_non_chinese(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source = self._document(Path(directory))
-            self.assertEqual(verify_translated_docx(source)["pending"], 2)
+
+            def pending(path: Path | str) -> int:
+                return sum(
+                    needs_translation(paragraph.text)
+                    for paragraph in Document(str(path)).paragraphs
+                )
+
+            self.assertEqual(pending(source), 2)
             report = translate_docx(source, _FakeTranslator())
-            self.assertEqual(verify_translated_docx(report["output"])["pending"], 0)
+            self.assertEqual(pending(report["output"]), 0)
 
 
 if __name__ == "__main__":

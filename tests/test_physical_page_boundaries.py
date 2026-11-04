@@ -11,7 +11,6 @@ from ingestion.book_pipeline import (
     ModelIdentity,
     PageRecord,
     PageStore,
-    PhysicalPageOCRText,
     TocEntry,
     build_docx,
     build_epub,
@@ -22,6 +21,18 @@ from ingestion.book_pipeline import (
     save_page_record,
     translate_non_chinese_pages,
 )
+
+
+class PhysicalPageOCRText(str):
+    """Minimal local stand-in for a structured OCR result."""
+
+    physical_page_texts: tuple[str, ...]
+
+    def __new__(cls, pages) -> "PhysicalPageOCRText":
+        normalized = tuple(str(page).strip() for page in pages)
+        instance = super().__new__(cls, join_physical_page_texts(normalized))
+        instance.physical_page_texts = normalized
+        return instance
 
 
 def proofread_identity() -> ModelIdentity:

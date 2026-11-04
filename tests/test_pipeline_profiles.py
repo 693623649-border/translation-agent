@@ -10,7 +10,6 @@ from ingestion.book_pipeline import (
     TRANSLATION_PROMPT_VERSION,
     build_parser,
     build_translation_client,
-    resolve_ocr_api_key,
     resolve_translation_api_key,
 )
 
@@ -106,23 +105,6 @@ class PipelineProfileTests(unittest.TestCase):
             clear=True,
         ):
             self.assertEqual(resolve_translation_api_key(args, profile), "")
-
-    def test_ocr_profile_does_not_fall_back_to_global_ocr_key(self) -> None:
-        profile = ModelProfile(
-            name="custom-ocr",
-            adapter="glm-ocr",
-            provider="custom",
-            base_url="https://gateway.example.invalid",
-            model="custom-ocr",
-            credential_env="CUSTOM_OCR_KEY",
-        )
-        args = build_parser().parse_args(["book.pdf", "--phase", "ocr"])
-        with patch.dict(
-            "os.environ",
-            {"GLM_OCR_API_KEY": "must-not-be-reused"},
-            clear=True,
-        ):
-            self.assertEqual(resolve_ocr_api_key(args, profile), "")
 
     def test_deepseek_client_preserves_profile_adapter_identity(self) -> None:
         profile = ModelProfile(

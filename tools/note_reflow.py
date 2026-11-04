@@ -11,9 +11,7 @@
    数字后可接中文/字母/括号/标点/行尾；书名号后无空格的数字同样识别。
    已存在的 〔n〕 引用原样保留。
 3. 定义续行 = 紧跟定义行、以标点开头、长度 <= 80 的行（并入定义）。
-4. 正文段拼接：注释抽走后，前段不以句末标点结尾（忽略尾部〔n〕）、
-   或后段以逗号类标点开头则合并。
-5. 输出 = 标题/引用块/合并正文段 + `## 注释` + `**n**　定义`（编号升序）。
+4. 输出 = 标题/引用块/正文段 + `## 注释` + `**n**　定义`（编号升序）。
 
 dry-run（--dry）只统计不写盘。
 """
@@ -36,14 +34,10 @@ CHAPTERS = [
     ("conclusion", None),  # 读 chapters/017, 写 reviewed_chapters/conclusion.md
 ]
 
-SENTENCE_END = "。！？!?…"
 DEF_RE = re.compile(r"^\s*(?:\*\*(\d{1,4})\*\*|(\d{1,4}))[ \t　]+(?=\S)")
 INLINE_AFTER_PUNCT = re.compile(
     r"([。．！？!?；;，,）)》」』”’])([ \t]*)(\d{1,4})"
     r"(?=[ \t]*[一-鿿A-Za-z(（《\"“，、。；;！？）)》」』”’\n]|$)"
-)
-INLINE_AFTER_BRACKET = re.compile(
-    r"([》」』」])(\d{1,3})(?=[和与及]|[一-鿿])"
 )
 INLINE_AFTER_HAN = re.compile(
     r"(?<!第)([一-鿿])([ \t]*)(\d{1,2})(?=[，、。；）)]|，)"
@@ -61,7 +55,6 @@ HEADING_RE = re.compile(r"^#{1,6}\s+\S")
 NOTE_HEADING_RE = re.compile(r"^#{2,6}\s*(?:注释|脚注|尾注|注)\s*$")
 # 定义文本中"第X页。"之后出现正文引述动词 → 切分点
 PAGE_CITE = re.compile(r"第[^。]{0,25}页[。.]")
-BODY_VERB = re.compile(r"(?:写道|指出|声称|强调|认为|说)[：:]")
 NOTE_MARK_RE = re.compile(r"〔(\d+)〕")
 
 
@@ -242,32 +235,6 @@ def reflow(markdown: str) -> tuple[str, dict]:
     ]
 
     final_items = new_items
-
-    # 正文段拼接
-    merged: list[str] = []
-
-    def sentence_ended(text: str) -> bool:
-        text = text.rstrip()
-        m = NOTE_MARK_RE.search(text)
-        if m:
-            text = text[: m.start()].rstrip()
-        return text.endswith(tuple(SENTENCE_END))
-
-    for kind, payload in final_items:
-        if kind != "body":
-            continue
-        text = payload.strip()
-        if not text:
-            continue
-        if merged:
-            prev = merged[-1]
-            if (
-                not sentence_ended(prev)
-                or text.lstrip().startswith(("、", "，", "；", ":", "：", "—", "－"))
-            ):
-                merged[-1] = prev.rstrip() + "\n" + text
-                continue
-        merged.append(text)
 
     # 统计正文区已有 〔n〕（ch-5/6 已标记化的引用；引用块内的引用同样有效）
     body_text = "\n".join(

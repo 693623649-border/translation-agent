@@ -5,13 +5,21 @@ from unittest.mock import patch
 
 from pipeline_graph import UnknownTargetError
 from pipeline_graph.book import BookGraphConfigurationError
+from orchestration.pipeline_profiles import load_pipeline_profiles
+from ingestion.book_pipeline import (
+    build_parser,
+    resolve_expected_ocr_model_prefix,
+    resolve_expected_translation_identity,
+)
 from frontend.translation_agent_api import (
     GraphRunRequest,
     RunRequest,
-    plan_graph,
     prepare_graph,
-    run_book,
 )
+
+
+def _plan_names(request: GraphRunRequest) -> tuple[str, ...]:
+    return tuple(node.name for node in prepare_graph(request).plan())
 
 
 class TranslationAgentApiTests(unittest.TestCase):
@@ -157,7 +165,7 @@ class TranslationAgentApiTests(unittest.TestCase):
             )
         )
         self.assertEqual(
-            plan_graph(request),
+            _plan_names(request),
             (
                 "core.chapters.load",
                 "core.reconstruct.semantic",
@@ -179,7 +187,7 @@ class TranslationAgentApiTests(unittest.TestCase):
             text_pdf_strip_leading_page_number_offset=1,
         )
 
-        plan = plan_graph(request)
+        plan = _plan_names(request)
 
         self.assertEqual(plan[0:3], (
             "core.source.inspect",
@@ -203,7 +211,7 @@ class TranslationAgentApiTests(unittest.TestCase):
             recipe=recipe,
         )
 
-        plan = plan_graph(request)
+        plan = _plan_names(request)
 
         self.assertIn("core.pages.text_extract", plan)
         self.assertNotIn("core.pages.ocr", plan)
@@ -229,7 +237,7 @@ class TranslationAgentApiTests(unittest.TestCase):
             BookGraphConfigurationError,
             "explicit source_mode='scanned-pdf'.*core.pages.text_extract",
         ):
-            plan_graph(request)
+            _plan_names(request)
 
     def test_word_recipe_plans_a_verified_word_report(self) -> None:
         recipe = (
@@ -247,7 +255,7 @@ class TranslationAgentApiTests(unittest.TestCase):
             recipe=recipe,
         )
 
-        plan = plan_graph(request)
+        plan = _plan_names(request)
 
         self.assertEqual(plan[-1], "core.publication.verify.word")
         self.assertIn("core.publish.docx", plan)
@@ -280,7 +288,7 @@ class TranslationAgentApiTests(unittest.TestCase):
         with self.assertRaises(UnknownTargetError):
             prepared.plan()
         prepared.graph.add(sanitizer)
-        self.assertIn("core.publication.sanitize", plan_graph(request))
+        self.assertIn("core.publication.sanitize", _plan_names(request))
 
     def test_legacy_force_is_delegated_without_forcing_absent_graph_nodes(self) -> None:
         status = GraphRunRequest(
@@ -328,15 +336,16 @@ class TranslationAgentApiTests(unittest.TestCase):
     def test_status_request_does_not_require_source_pdf(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
-            with patch("frontend.translation_agent_api.main", return_value=0) as mocked:
-                result = run_book(
-                    RunRequest(output_dir=output, phase="status")
-                )
-        self.assertTrue(result.ok)
-        argv = mocked.call_args.args[0]
+            request = RunRequest(output_dir=output, phase="status")
+            argv = request.to_argv()
+            prepared = prepare_graph(GraphRunRequest(pipeline=request))
         self.assertEqual(argv[:4], ["--output-dir", str(output), "--phase", "status"])
+        self.assertEqual(
+            prepared.context.require("pipeline.argv")[:4],
+            ["--output-dir", str(output), "--phase", "status"],
+        )
 
-    def test_run_result_status_uses_selected_translation_profile(self) -> None:
+    def test_status_identity_uses_selected_translation_profile(self) -> None:
         config = """
 [profiles.glm_vision]
 adapter = "coding-plan-mcp"
@@ -360,34 +369,40 @@ translation_profile = "deepseek_pro"
             config_path = root / "pipeline.toml"
             config_path.write_text(config, encoding="utf-8")
             with (
-                patch("frontend.translation_agent_api.main", return_value=0),
-                patch(
-                    "frontend.translation_agent_api.output_status",
-                    return_value={"translations_profile_fresh": 0},
-                ) as mocked_status,
                 # The selected glm_vision profile is the remote fallback; the
                 # test asserts profile-based identity, so hold the local OCR
                 # probe off (its availability is host-dependent).
                 patch("ingestion.book_pipeline.paddle_local_available", return_value=False),
             ):
-                result = run_book(
-                    RunRequest(
-                        output_dir=root,
-                        phase="status",
-                        config=config_path,
-                        translation_profile="deepseek_pro",
-                    )
+                args = build_parser().parse_args(
+                    [
+                        "--output-dir",
+                        str(root),
+                        "--phase",
+                        "status",
+                        "--config",
+                        str(config_path),
+                        "--translation-profile",
+                        "deepseek_pro",
+                    ]
                 )
-        self.assertTrue(result.ok)
-        identity = mocked_status.call_args.kwargs["expected_translation_identity"]
+                profiles = load_pipeline_profiles(config_path)
+                identity = resolve_expected_translation_identity(
+                    args,
+                    toc_profile=profiles.for_stage("toc", args.toc_profile),
+                    translation_profile=profiles.for_stage(
+                        "translation", args.translation_profile
+                    ),
+                )
+                ocr_prefix = resolve_expected_ocr_model_prefix(
+                    args,
+                    profiles.for_stage("ocr", args.ocr_profile),
+                )
         self.assertEqual(identity.provider, "deepseek")
         self.assertEqual(identity.model, "deepseek-v4-pro")
         # Cloud OCR backends are removed; the vision profile no longer
         # produces a cache prefix and status assumes the local backend.
-        self.assertEqual(
-            mocked_status.call_args.kwargs["expected_ocr_model_prefix"],
-            "paddleocr-local/PP-OCRv6-medium-",
-        )
+        self.assertEqual(ocr_prefix, "paddleocr-local/PP-OCRv6-medium-")
 
 
 if __name__ == "__main__":

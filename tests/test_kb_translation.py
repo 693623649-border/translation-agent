@@ -1,6 +1,7 @@
 """Offline tests for the Chinese-normalisation gate (no network calls)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -10,7 +11,6 @@ from translation.kb_translation import (
     KbTranslationError,
     classify_row,
     ensure_chinese_rows,
-    load_translation_sidecar,
     normalise_corpus_file,
     plan_translation,
     translate_texts,
@@ -428,20 +428,20 @@ class NormaliseCorpusFileTests(unittest.TestCase):
             rows = [json.loads(line) for line in corpus.read_text(encoding="utf-8").splitlines() if line.strip()]
             self.assertEqual(rows[1]["content"], "[译]中文译文")
             self.assertEqual(rows[0]["content"], "这是一段中文正文。")
-            sidecar = load_translation_sidecar(corpus)
-            self.assertEqual(sidecar["translated_count"], 1)
+            sidecar = json.loads(
+                (Path(directory) / "knowledge_base.translation.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(sidecar["provider"], "fake")
             self.assertEqual(sidecar["model"], "fake-translator")
-
-    def test_sidecar_rejects_stale_corpus(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            corpus = self._corpus(Path(directory))
-            normalise_corpus_file(corpus, _FakeTranslator())
-            corpus.write_text(corpus.read_text(encoding="utf-8") + "", encoding="utf-8")
-            rows = [json.loads(line) for line in corpus.read_text(encoding="utf-8").splitlines() if line.strip()]
-            rows[0]["content"] = "改动后的内容"
-            corpus.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
-            with self.assertRaises(KbTranslationError):
-                load_translation_sidecar(corpus)
+            self.assertEqual(sidecar["translated_count"], 1)
+            self.assertEqual(sidecar["unchanged_count"], 0)
+            self.assertEqual(sidecar["chunk_count"], 2)
+            self.assertEqual(
+                sidecar["documents_sha256"],
+                hashlib.sha256(corpus.read_bytes()).hexdigest(),
+            )
 
     def test_nothing_to_translate_skips_model(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

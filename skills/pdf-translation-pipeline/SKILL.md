@@ -42,7 +42,7 @@ PDF 自带可靠 outline 时改用 `recipes/outline-word.toml`。这两个 Recip
 结构门、隔离渲染、视觉抽检和精确交付清单；本 skill 继续负责 PDF/EPUB 到
 `publication.word_report` 的主编译流程。不要直接编辑 canonical DOCX。
 
-OCR 继续使用 GLM/Coding Plan Profile；中文翻译默认使用独立 DeepSeek `deepseek-v4-flash` Profile，并显式关闭思考模式。模型、端点、worker 和 `credential_env` 写入 `pipeline.toml`，原始 Key 只从环境变量注入；不要写入源码、argv、输出或日志。用 `--ocr-concurrency`、`--proofread-concurrency`、`--translation-concurrency` 独立调整 worker。
+扫描 OCR 使用本地 PP-OCRv6（云 OCR 已移除）；正文翻译默认 `local_llm`，DeepSeek 仅在显式切换 Profile 时使用，并显式关闭思考模式。模型、端点、worker 和 `credential_env` 写入 `pipeline.toml`，原始 Key 只从环境变量注入；不要写入源码、argv、输出或日志。用 `--ocr-concurrency`、`--proofread-concurrency`、`--translation-concurrency` 独立调整 worker。
 
 简体转换必须调用框架的 `normalize_target_script()` 词法保护，不要用全局“著→着”替换：`望著→望着` 可以转换，但作者义和词汇义的 `所著`、`名著`、`显著` 必须保留。框架改动后保留这组三类回归样例。
 

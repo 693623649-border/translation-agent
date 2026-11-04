@@ -970,30 +970,6 @@ def language_gate(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
-def build_chapter_markdown(chapters: Sequence[Mapping[str, Any]]) -> str:
-    """Render chapters as ``# title`` Markdown for the Word publisher.
-
-    Parameters
-    ----------
-    chapters : sequence of mapping
-        ``{"title", "body"}`` entries.
-
-    Returns
-    -------
-    str
-        Markdown with one H1 per chapter.
-    """
-
-    blocks: list[str] = []
-    for chapter in chapters:
-        title = str(chapter.get("title") or "").strip()
-        body = str(chapter.get("body") or "").strip()
-        if not title:
-            continue
-        blocks.append(f"# {title}\n\n{body}")
-    return "\n\n".join(blocks).rstrip() + "\n"
-
-
 def publish_docx(
     output_dir: Path,
     chapters: Sequence[Mapping[str, Any]],
@@ -1302,28 +1278,6 @@ def _cover_end_index(paragraphs: Sequence[Mapping[str, Any]]) -> int:
         if int(paragraphs[index].get("page_break_count") or 0) > 0:
             return index + 1
     return 0
-
-
-def cover_prefix(paragraphs: Sequence[Mapping[str, Any]]) -> str:
-    """Return the visible cover-page text that precedes the source body.
-
-    Parameters
-    ----------
-    paragraphs : sequence of mapping
-        Paragraphs from :func:`inspect_docx_package`.
-
-    Returns
-    -------
-    str
-        Newline-joined cover text, excluding the blank page-break paragraph.
-    """
-
-    cover_end = _cover_end_index(paragraphs)
-    return "\n".join(
-        str(paragraph.get("text") or "")
-        for paragraph in paragraphs[:cover_end]
-        if str(paragraph.get("text") or "").strip()
-    )
 
 
 # =============================================================================

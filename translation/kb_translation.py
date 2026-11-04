@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ingestion.book_pipeline import detect_language
+from knowledge.rag_apparatus import classify_apparatus
 
 VERSION = 1
 SIDECAR_SUFFIX = ".translation.json"
@@ -299,13 +300,8 @@ def _is_reference_material(title: str, content: str) -> bool:
     label = str(title or "").casefold()
     if any(marker in label for marker in _REFERENCE_MARKERS):
         return True
-    try:
-        from knowledge.rag_apparatus import classify_apparatus
-
-        if classify_apparatus(title, content)["is_apparatus"]:
-            return True
-    except (ImportError, ValueError):
-        pass
+    if classify_apparatus(title, content)["is_apparatus"]:
+        return True
     return _looks_like_listing(content)
 
 
@@ -627,8 +623,8 @@ def _finalise_report(
     report = dict(plan)
     report.update(
         {
-            "provider": getattr(translator, "provider_name", ""),
-            "model": getattr(translator, "model", ""),
+            "provider": translator.provider_name,
+            "model": translator.model,
             "translated_count": len(translated),
             "unchanged_count": len(unchanged),
             "translated": list(translated),
@@ -711,26 +707,6 @@ def write_translation_sidecar(corpus_path: Path | str, report: dict[str, Any]) -
     if not unchanged:
         _atomic_write_text(target, encoded)
     return {"path": str(target), "unchanged": unchanged, **{k: payload[k] for k in ("translated_count", "chunk_count")}}
-
-
-def load_translation_sidecar(corpus_path: Path | str) -> dict[str, Any]:
-    """Read provenance, rejecting a sidecar that no longer matches the corpus."""
-
-    corpus = Path(corpus_path)
-    target = sidecar_path_for(corpus)
-    if not target.is_file():
-        return {}
-    try:
-        payload = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise KbTranslationError(f"Cannot read translation sidecar {target}: {exc}") from exc
-    if not isinstance(payload, dict) or payload.get("schema_version") != VERSION:
-        raise KbTranslationError(f"Unsupported translation sidecar schema: {target}")
-    if payload.get("documents_sha256") != hashlib.sha256(corpus.read_bytes()).hexdigest():
-        raise KbTranslationError(
-            f"Translation sidecar does not describe the current corpus: {target}"
-        )
-    return payload
 
 
 def normalise_corpus_file(

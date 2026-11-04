@@ -40,21 +40,6 @@ _RIGHTS_RE = re.compile(r"^[©Ⓒ\(]?\s*(?:copyright|©|Ⓒ)", re.I)
 _KANA_RE = re.compile(r"[\u3041-\u3096\u309d\u309e\u30a1-\u30fa\u30fd\u30fe]")
 _HAN_RE = re.compile(r"[\u3400-\u9fff]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
-# A printed page's running head survived OCR as "<folio> <section word>
-# <damaged title fragment> <year range>" and sits where the page break used to
-# be, splitting the sentence that ran across it.  The title fragment is often
-# OCR-mangled (セカイ系 read as セ力系), so it cannot be matched verbatim —
-# the load-bearing signals are the folio plus the section word, and the year
-# range when present.  Applied to the source document *before* translation:
-# cleaning the translated wording afterwards is impossible because the
-# translation paraphrases the title into its own Chinese.
-_SOURCE_RUNNING_HEAD_RE = re.compile(
-    r"\s*\d{1,3}\s*"
-    r"(?:第\s*\d{1,2}\s*章|序章|序文|後書|あとがき)"
-    r"\s*[^\d。！？\n]{0,30}?"
-    r"(?:\d{4}\s*年?\s*[-—–―一]\s*\d{2,4}\s*年)?"
-    r"\s*"
-)
 # Latin runs below this are names, years and citation fragments, not prose.
 _MIN_LATIN_PROSE = 12
 
@@ -68,10 +53,6 @@ class Translator(Protocol):
     model: str
 
     def translate(self, prompt: str) -> str: ...
-
-
-def _prose_mass(text: str) -> int:
-    return len(re.sub(r"\s+", "", text))
 
 
 # A printed page's running head survived OCR as "<folio> <section> <title>
@@ -176,105 +157,6 @@ def _section_titles(paragraphs: Sequence[Any]) -> list[str]:
         if (getattr(paragraph.style, "name", "") or "").startswith("Heading")
         and _paragraph_text(paragraph).strip()
     ]
-
-
-def clean_source_running_heads(
-    source: Path | str,
-    *,
-    output: Path | str | None = None,
-) -> dict[str, Any]:
-    """Strip Japanese running heads from the source DOCX, before translation.
-
-    The translated wording of a running head cannot be predicted — the model
-    paraphrases the damaged title fragment — so the only reliable place to
-    clean them is the source, where folio plus section word is matchable.
-    Writes next to the source with a ``_清洗`` suffix and never touches the
-    original.
-    """
-
-    try:
-        from docx import Document
-    except ImportError as exc:  # pragma: no cover - dependency boundary.
-        raise DocxTranslationError("clean_source_running_heads requires python-docx") from exc
-
-    source_path = Path(source)
-    document = Document(str(source_path))
-    paragraphs = list(document.paragraphs)
-    touched = 0
-    removed = 0
-    for paragraph in paragraphs:
-        text = _paragraph_text(paragraph)
-        if not text.strip():
-            continue
-        cleaned, count = _SOURCE_RUNNING_HEAD_RE.subn("", text)
-        if count:
-            _write_paragraph(paragraph, cleaned)
-            touched += 1
-            removed += count
-    destination = Path(output) if output else source_path.with_name(
-        f"{source_path.stem}_清洗{source_path.suffix}"
-    )
-    report = {
-        "source": str(source_path),
-        "output": str(destination),
-        "paragraphs": len(paragraphs),
-        "paragraphs_touched": touched,
-        "heads_removed": removed,
-    }
-    if not removed:
-        report["status"] = "nothing_to_do"
-        return report
-    document.save(str(destination))
-    report["status"] = "passed"
-    return report
-
-
-def clean_running_heads(
-    source: Path | str,
-    *,
-    output: Path | str | None = None,
-) -> dict[str, Any]:
-    """Strip OCR running heads from every paragraph, without calling a model.
-
-    Separate from ``translate_docx`` because a paragraph that is already Chinese
-    is not re-sent for translation, yet its embedded running heads still have to
-    go.
-    """
-
-    try:
-        from docx import Document
-    except ImportError as exc:  # pragma: no cover - dependency boundary.
-        raise DocxTranslationError("clean_running_heads requires python-docx") from exc
-
-    source_path = Path(source)
-    document = Document(str(source_path))
-    paragraphs = list(document.paragraphs)
-    titles = _section_titles(paragraphs)
-    touched = 0
-    removed = 0
-    for paragraph in paragraphs:
-        text = _paragraph_text(paragraph)
-        if not text.strip():
-            continue
-        cleaned, count = strip_running_heads(text, titles)
-        if count:
-            _write_paragraph(paragraph, cleaned)
-            touched += 1
-            removed += count
-    destination = Path(output) if output else source_path
-    report = {
-        "source": str(source_path),
-        "output": str(destination),
-        "paragraphs": len(paragraphs),
-        "paragraphs_touched": touched,
-        "heads_removed": removed,
-    }
-    if not touched:
-        report["status"] = "nothing_to_do"
-        return report
-    document.save(str(destination))
-    report["status"] = "passed"
-    return report
 
 
 def needs_translation(text: str) -> bool:
@@ -382,39 +264,10 @@ def translate_docx(
             "status": "passed",
             "written": True,
             "output": str(destination),
-            "provider": getattr(translator, "provider_name", ""),
-            "model": getattr(translator, "model", ""),
+            "provider": translator.provider_name,
+            "model": translator.model,
             "flattened_paragraphs": flattened,
             "unchanged_paragraphs": unchanged,
         }
     )
     return report
-
-
-def verify_translated_docx(path: Path | str) -> dict[str, Any]:
-    """Report how much of a DOCX is still non-Chinese."""
-
-    try:
-        from docx import Document
-    except ImportError as exc:  # pragma: no cover - dependency boundary.
-        raise DocxTranslationError("verify_translated_docx requires python-docx") from exc
-
-    document = Document(str(path))
-    paragraphs = [para for para in document.paragraphs if _paragraph_text(para).strip()]
-    pending = [para for para in paragraphs if needs_translation(_paragraph_text(para))]
-    return {
-        "path": str(path),
-        "paragraphs": len(paragraphs),
-        "pending": len(pending),
-        "pending_samples": [_paragraph_text(para)[:60] for para in pending[:5]],
-    }
-
-
-def languages_in(paragraph_texts: Sequence[str]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for text in paragraph_texts:
-        if not text.strip():
-            continue
-        language = detect_language(text)
-        counts[language] = counts.get(language, 0) + 1
-    return counts
