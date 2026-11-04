@@ -2,6 +2,40 @@
 
 跨会话交接。执行新任务前先读本文件；只记录可复核的工程事实、踩过的坑和复现方式，不抄录书籍正文。
 
+## 2026-11-04 · 全仓屎山清理（分支 cleanup/workflow-legacy，基线 c3c5e88）
+
+### 结果
+
+| 项 | 值 |
+| --- | --- |
+| 提交 | `002c519` 归档 12 个零引用逐书脚本；`66bcef6` 删死代码 -2963 行；`30feb5d` 防御性清理 |
+| 规模 | 52 文件，+328/−3065；全量测试与基线同口径 exit 0，零回归 |
+| 方法 | 7 维度并行审计（死代码/新旧路径重复/一次性脚本/防御性冗余）→ 每维度独立对抗验证 → 分批执行 |
+| 附带修复 | `_detect_language` 编译/验证两侧阈值漂移（同文本判不同语言）→ 共享 `publication/language_detection.py` |
+
+### 经验教训（按可复用性排序）
+
+1. **“停用不删除”是屎山主因**。`ce62899`/`ce5e762` 移除云 OCR 时只删配置与构造分支（127 行），约 1000 行 provider 类（CodingPlanVisionOCR/McpStdioClient）、GlmClient 的 5 个 OCR 方法、跨进程限流器和 12 个专用测试留存 5 周，且 `skills/pdf-translation-pipeline/SKILL.md` 仍在指示用 GLM/Coding Plan OCR（与 AGENTS.md 冲突）。**移除 provider 时必须同步删实现+测试+grep 文档/skill 的操作指引**。
+2. **死代码判定三个易错点**：外部零引用 ≠ 死（TesseractOCR 外部零引用但有内部诊断构造点；GlmClient 看似旧 OCR 客户端，实为 DeepSeekClient/LocalClient 的活跃 HTTP 基类）；仅测试引用 = 死代码 + 死测试一起删；**文档承诺优先于引用计数**（`restore_translated_chunks` 零生产调用，但 `docs/product-architecture.md` 承诺“备份可整体还原”，驳回删除）。
+3. **重复实现里藏着真 bug，但清理时不能顺手统一**。本次发现 `_detect_language` 阈值两侧漂移、kb_ingest argv/stdin 分发缺省值语义分叉（limit=0 被改成 6）、编译侧审定稿规范化会误删正文数字、发布侧脚注检查接受非法关系类型——除第 1 项（纯收敛、探针验证输出一致）随批修复外，其余统一都会改变行为，需独立任务先修规则再收敛。
+4. **README 登记的模板不按零调用删**。`tools/books/` 的 10 个 README 登记脚本保留；12 个未登记且零引用的才归档到 `archive/books/`。
+5. **测试对比必须同口径**。`test_book_pipeline` 的 2 个用例（`test_translation_rejects_missing_numbered_definition`、`test_translation_rejects_invented_ascii_ellipses`）单独跑模块失败、`unittest discover` 全量跑通过——基线 c3c5e88 同样如此（用 `git worktree add <tmp> c3c5e88` 复现）。这是既有的测试顺序依赖/状态污染，未在本次处理；排查测试结果先确认跑法口径。
+6. **多 agent 并发改同一 worktree 时，中途跑的测试会撞半成品**（一个 agent 的测试曾读到另一 agent 删除到一半的函数）。验收测试必须在全部 agent 结束后的稳定状态跑。
+
+### 遗留（已核实、待独立任务，勿在清理时顺手做）
+
+- 重复实现收敛清单：`_strip_reviewed_publication_metadata`（先修编译侧误删正文数字）、`_check_docx_note_contract`/`inspect_docx_footnotes`（先修发布侧接受非法关系类型）、`_load_kb`/`_apparatus_weights`（全局格式兼容是有意行为）、kb_ingest/kb_qa 的 argv 分发统一（先修缺省值语义）、`load_env_file`×3、`_atomic_write_text`×4、EPUB 工具函数×2、`_ranges`×3、五个插件 index.js 的进程桥接、`build_translation_client`/`resolve_translation_identity` 优先级解析、`_status_handler` profile 选择、`verify_publication` 参数构造、chinese_semantic_screen 报告构造。
+- `ingestion/pdf_text_agent.py`（1489 行）：skill:105/README:475/pyproject legacy 依赖仍有兼容承诺，明确退役后再归档。
+- `translation/regenerate_reviewed_chapters.py`：保留（跨页章级重建能力 + 7 个测试；当前绑定 DeepSeek），接入正式入口或明确停用后再处置。
+
+### 复现
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -q   # 全量，基线与清理后均 exit 0
+# 顺序依赖用例（基线同样失败，非回归）：
+.\.venv\Scripts\python.exe -m unittest tests.test_book_pipeline -q
+```
+
 ## 2026-10-22 · 《四个四重奏：艾略特诗选》入库
 
 ### 结果
