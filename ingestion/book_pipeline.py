@@ -5150,7 +5150,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         help=(
             "Scanned PDF input. Optional for translate, epub, docx, status, "
-            "incremental verify, or verify with --no-bookmarked-pdf."
+            "or incremental verify without --bookmarked-pdf."
         ),
     )
     parser.add_argument("-o", "--output-dir", default="outputs/book", help="Stable work/output directory; reruns resume automatically.")
@@ -5408,7 +5408,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="Publish lexical RAG metadata without calling the embedding API.",
     )
     parser.set_defaults(rag_embed=None)
-    parser.add_argument("--no-bookmarked-pdf", action="store_true")
+    # The bookmarked source-PDF copy is an optional convenience artifact, not a
+    # translation input: it only re-saves the source PDF with TOC bookmarks and
+    # is consumed by nothing in the chapter pipeline. Off by default; opt in
+    # explicitly when a readable bookmarked copy of the source is wanted.
+    bookmarked_pdf = parser.add_mutually_exclusive_group()
+    bookmarked_pdf.add_argument(
+        "--bookmarked-pdf",
+        dest="bookmarked_pdf",
+        action="store_true",
+        help=(
+            "Also publish a bookmarked copy of the source PDF (<title>_带目录.pdf). "
+            "Off by default."
+        ),
+    )
+    bookmarked_pdf.add_argument(
+        "--no-bookmarked-pdf",
+        dest="bookmarked_pdf",
+        action="store_false",
+        help="Compatibility no-op: the bookmarked PDF is already off by default.",
+    )
+    parser.set_defaults(bookmarked_pdf=False)
     parser.add_argument(
         "--no-verify",
         action="store_true",
@@ -6307,7 +6327,7 @@ def _main_unlocked(argv: list[str] | None = None) -> int:
     pdf_required = args.phase in {"all", "ocr", "toc", "compile"} or (
         args.phase == "verify"
         and not args.chapter_id
-        and not args.no_bookmarked_pdf
+        and args.bookmarked_pdf
     )
     pdf_path: Path | None = None
     pdf_page_count = 0
@@ -6403,7 +6423,7 @@ def _main_unlocked(argv: list[str] | None = None) -> int:
                 not args.no_docx and not args.no_docx_render
             ),
             require_knowledge_base=not args.no_kb,
-            require_bookmarked_pdf=not args.no_bookmarked_pdf,
+            require_bookmarked_pdf=args.bookmarked_pdf,
             require_all_reviewed=args.require_all_reviewed,
             publication_profile=args.verification_profile,
             chapter_ids=args.chapter_id or None,
@@ -6889,7 +6909,7 @@ def _main_unlocked(argv: list[str] | None = None) -> int:
                     book_title=book_title,
                     author=args.author,
                 )
-            if not args.no_bookmarked_pdf:
+            if args.bookmarked_pdf:
                 build_bookmarked_pdf(
                     pdf_path,
                     output_dir / f"{slugify(book_title)}_带目录.pdf",
@@ -6917,7 +6937,7 @@ def _main_unlocked(argv: list[str] | None = None) -> int:
                         not args.no_docx and not args.no_docx_render
                     ),
                     require_knowledge_base=not args.no_kb,
-                    require_bookmarked_pdf=not args.no_bookmarked_pdf,
+                    require_bookmarked_pdf=args.bookmarked_pdf,
                     require_all_reviewed=args.require_all_reviewed,
                     publication_profile=args.verification_profile,
                     report_path=verification_report_path,

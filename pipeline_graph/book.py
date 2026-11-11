@@ -3190,7 +3190,12 @@ def _node(
     )
 
 
-def _selected_publishers(args: Any, disabled: frozenset[str]) -> frozenset[str]:
+def _selected_publishers(
+    args: Any,
+    disabled: frozenset[str],
+    *,
+    recipe_reference_pdf: bool = False,
+) -> frozenset[str]:
     selected: set[str] = set()
     if not args.no_kb:
         selected.add(NODE_KB)
@@ -3198,7 +3203,8 @@ def _selected_publishers(args: Any, disabled: frozenset[str]) -> frozenset[str]:
         selected.add(NODE_EPUB)
     if not args.no_docx:
         selected.add(NODE_DOCX)
-    if not args.no_bookmarked_pdf:
+    # The bookmarked copy is opt-in: a CLI flag or an explicit recipe.enable.
+    if args.bookmarked_pdf or recipe_reference_pdf:
         selected.add(NODE_REFERENCE_PDF)
     return frozenset(selected - set(disabled))
 
@@ -3255,6 +3261,7 @@ def prepare_book_graph(
     """Create a phase-compatible DAG without executing model or file stages."""
 
     options = options or BookGraphOptions()
+    recipe_reference_pdf = False
     if recipe is not None:
         recipe_core_enable = {
             name for name in recipe.enable if name.startswith("core.")
@@ -3275,6 +3282,8 @@ def prepare_book_graph(
         toc_source = options.toc_source
         if NODE_TOC_OUTLINE in recipe_core_enable:
             toc_source = "outline"
+        if NODE_REFERENCE_PDF in recipe_core_enable:
+            recipe_reference_pdf = True
         source_mode = options.source_mode
         if NODE_TEXT_EXTRACT in recipe_core_enable:
             if options.source_mode != "scanned-pdf":
@@ -3365,7 +3374,7 @@ def prepare_book_graph(
     ) or (
         phase == "verify"
         and not args.chapter_id
-        and not args.no_bookmarked_pdf
+        and args.bookmarked_pdf
     )
     # Any import paired with an explicit PDF must validate/bind that PDF before
     # the import is allowed to mutate page checkpoints.
@@ -3429,7 +3438,16 @@ def prepare_book_graph(
         description="Apply idempotent reader-facing publication cleanup.",
     )
 
-    selected_publishers = _selected_publishers(args, disabled)
+    # Naming an artifact as an explicit target is itself an opt-in, so
+    # ``--target publication.reference_pdf`` works without extra flags.
+    requested_reference_pdf = ART_REFERENCE_PDF in (
+        options.target_artifacts or frozenset()
+    )
+    selected_publishers = _selected_publishers(
+        args,
+        disabled,
+        recipe_reference_pdf=recipe_reference_pdf or requested_reference_pdf,
+    )
     selected_publication_artifacts = frozenset(
         PUBLISHER_ARTIFACTS[name] for name in selected_publishers
     )

@@ -3412,6 +3412,9 @@ Ibid.,p.127.
                     "--granularity",
                     "chapter",
                     "--no-verify",
+                    # The bookmarked copy is opt-in, so the "all outputs" CLI
+                    # test asks for it explicitly.
+                    "--bookmarked-pdf",
                 ]
             ),
             0,

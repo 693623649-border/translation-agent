@@ -59,7 +59,7 @@ class RunRequest:
     generate_docx: bool = True
     generate_knowledge_base: bool = True
     rag_embed: bool | None = None
-    generate_bookmarked_pdf: bool = True
+    generate_bookmarked_pdf: bool = False
     verify_publication: bool = True
     verification_profile: str | None = None
     verification_report: Path | str | None = None
@@ -134,7 +134,9 @@ class RunRequest:
             argv.append("--rag-embed")
         elif self.rag_embed is False:
             argv.append("--no-rag-embed")
-        if not self.generate_bookmarked_pdf:
+        if self.generate_bookmarked_pdf:
+            argv.append("--bookmarked-pdf")
+        else:
             argv.append("--no-bookmarked-pdf")
         if not self.verify_publication:
             argv.append("--no-verify")

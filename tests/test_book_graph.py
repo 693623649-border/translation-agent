@@ -770,7 +770,6 @@ translation_profile = "text"
                     "Book",
                     "--no-kb",
                     "--no-epub",
-                    "--no-bookmarked-pdf",
                 ],
                 recipe=recipe,
                 plugin_allowlist=("acme_docx",),
@@ -824,6 +823,7 @@ translation_profile = "text"
         self.assertIn("--no-kb", verify_argv)
         self.assertIn("--no-epub", verify_argv)
         self.assertIn("--no-bookmarked-pdf", verify_argv)
+        self.assertNotIn(NODE_REFERENCE_PDF, _plan_names(prepared))
 
     def test_import_is_one_node_and_is_removed_from_wrapped_phase_argv(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -929,10 +929,12 @@ translation_profile = "text"
                 NODE_KB,
                 NODE_EPUB,
                 NODE_DOCX,
-                NODE_REFERENCE_PDF,
                 NODE_VERIFY,
             ],
         )
+        # The bookmarked copy of the source PDF is opt-in, not a default
+        # publication: it feeds nothing in the chapter pipeline.
+        self.assertNotIn(NODE_REFERENCE_PDF, names)
         self.assertEqual(
             by_name[NODE_SEMANTIC].requires,
             frozenset({"pipeline.argv", ART_CHAPTERS}),
@@ -997,7 +999,6 @@ translation_profile = "text"
                         ART_SEMANTIC_CHAPTERS,
                         ART_READER_CHAPTERS,
                         ART_KB,
-                        ART_REFERENCE_PDF,
                     }
                 ),
             )
@@ -1020,7 +1021,8 @@ translation_profile = "text"
             self.assertIn("--no-epub", verify_argv)
             self.assertIn("--no-docx", verify_argv)
             self.assertNotIn("--no-kb", verify_argv)
-            self.assertNotIn("--no-bookmarked-pdf", verify_argv)
+            # The bookmarked copy is opt-in, so the gate asks for it to be off.
+            self.assertIn("--no-bookmarked-pdf", verify_argv)
             self.assertEqual(
                 result.outputs["publication.report"]["path"],
                 str(report.resolve()),
@@ -1048,6 +1050,9 @@ translation_profile = "text"
                     "compile",
                     "--title",
                     "Book",
+                    # A plugin supplies publication.reference_pdf below, so the
+                    # graph must ask for that publisher explicitly.
+                    "--bookmarked-pdf",
                 ]
             )
             by_name = {node.name: node for node in prepared.graph.nodes}
@@ -4328,6 +4333,7 @@ translation_profile = "translation"
                         title,
                         "--no-kb",
                         "--no-verify",
+                        "--bookmarked-pdf",
                     ]
                 )
                 prepared.context.values[ART_READER_CHAPTERS] = _chapters_fixture(
