@@ -15,17 +15,25 @@ from ingestion.book_pipeline import (
 
 
 class PipelineProfileTests(unittest.TestCase):
-    def test_project_translation_profile_defaults_local_on_this_branch(self) -> None:
+    def test_project_translation_profile_routes_to_local_magpie(self) -> None:
         config_path = Path(__file__).resolve().parents[1] / "pipeline.toml"
         loaded = load_pipeline_profiles(config_path)
         translation = loaded.for_stage("translation")
         assert translation is not None
-        # Branch deploy/vllm-translation-rtx5090 defaults translation to the
-        # local vLLM endpoint (deploy/local-llm); the cloud profile stays
-        # available as a one-line fallback.
-        self.assertEqual(translation.name, "local_llm")
+        # Translation and proofreading both run on the loopback magpie gateway,
+        # because the account's cloud DeepSeek key no longer authenticates.
+        # The profile stays provider="local": that selects the relaxed
+        # Japanese->Chinese punctuation gate, which third-party flash models
+        # need (provider="deepseek" demands the Japanese glyphs verbatim).
+        self.assertEqual(translation.name, "deepseek_flash_magpie")
         self.assertEqual(translation.provider, "local")
         self.assertEqual(translation.thinking, "omit")
+        self.assertEqual(translation.model, "mistral/deepseek-v4-1-flash-1017")
+        self.assertEqual(translation.base_url, "http://127.0.0.1:3425/v1")
+        self.assertEqual(loaded.proofread_profile, "deepseek_flash_magpie")
+        self.assertEqual(loaded.for_stage("proofread"), translation)
+        # The offline vLLM profile stays in the file as a one-line fallback.
+        self.assertEqual(loaded.get("local_llm").base_url, "http://127.0.0.1:8010/v1")
         self.assertEqual(loaded.ocr_profile, "paddleocr_local")
         self.assertEqual(loaded.toc_profile, "")
         self.assertNotIn("glm_vision", loaded.profiles)

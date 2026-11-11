@@ -34,13 +34,40 @@ timeout = 600
 concurrency = 16
 thinking = "omit"
 
+# magpie 本地聚合端点（http://127.0.0.1:3425/v1）。DeepSeek 官方 Key 已失效后，
+# 翻译与校勘统一走这里；端点只在回环地址监听，不落地任何云端 Secret。
+# provider 必须是 "local"，不能写 "deepseek"。这不是命名偏好：
+# 代码用 provider 选翻译门禁口径，而不是只用它拼请求。
+#   provider="deepseek" → preserve_punctuation=True，日译中要求译文原样保留
+#     日文标点字形/顺序/数量；第三方 flash 会换成中文标点，直接判
+#     "Translation changed source punctuation glyphs"，两次重试后失败。
+#   provider="local"    → 放宽为「保留引号字形，其余标点按中文自然表达」，
+#     也就是当初 local_llm 走 Hy-MT2 时用的那套口径。
+# 代价是 provider_name 会进缓存指纹，与云端 deepseek_flash 的缓存天然不共用。
+#
+# thinking 走 "omit"（LocalClient 不接受云端 thinking/reasoning_effort 字段）：
+# 这个变体一旦开思考，推理 token 会吃掉本管线的 max_tokens 预算——校勘按
+# len(chunk)*4 给（1200 字约 4.8k），low 档实测就要烧 ~5.9k 推理 token，
+# 输出被思考吃光后模型返回空内容，magpie 报 502 "the whole output spent on
+# reasoning"。high/max 即使在 32k 预算下也 502。实测连续 4 次：omit 4/4 稳定。
+[profiles.deepseek_flash_magpie]
+adapter = "openai-chat"
+provider = "local"
+base_url = "http://127.0.0.1:3425/v1"
+model = "mistral/deepseek-v4-1-flash-1017"
+# magpie 不校验鉴权，但 HTTP 层总要带一个 Authorization 头。
+credential_env = "MAGPIE_API_KEY"
+timeout = 600
+concurrency = 16
+thinking = "omit"
+
 [pipeline]
 ocr_profile = "paddleocr_local"
-# 本分支默认走本地 vLLM（替代分支语义）；原分支保持 deepseek_flash。
-translation_profile = "local_llm"
-# OCR 校勘不是翻译：按"只替换翻译阶段"的边界保留在 DeepSeek 上。
-# 若要连校勘也走本地，改回 "local_llm" 即可。
-proofread_profile = "deepseek_flash"
+# 翻译与校勘统一走 magpie 上的 deepseek-v4-1-flash-1017。
+# 本地 vLLM 仍在：[profiles.local_llm] 保留，需要离线时把这里改回 "local_llm"。
+translation_profile = "deepseek_flash_magpie"
+# 校勘跟着翻译一起切（同一个模型、同一个端点），避免翻译换后端而校勘还指着失效的云端 Key。
+proofread_profile = "deepseek_flash_magpie"
 
 # 可选：中文读者产物落盘前的语义合理度抽检（默认关闭）。
 # 先启动 chinese-ime-lm 的 api_server.py；开启后 Word/EPUB/知识库发布前会读取

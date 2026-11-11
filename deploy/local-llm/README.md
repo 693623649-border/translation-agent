@@ -20,12 +20,17 @@ vLLM 提供 OpenAI 兼容接口 `http://127.0.0.1:8010/v1`。
 
 | 阶段或入口 | 后端与配置 | 检查边界 |
 | --- | --- | --- |
-| `book_pipeline` 与产品 CLI 的正文翻译 | `pipeline.toml` 默认 `translation_profile = "local_llm"` | 当前段落机器检查，见下文 |
+| `book_pipeline` 与产品 CLI 的正文翻译 | `pipeline.toml` 默认 `translation_profile = "deepseek_flash_magpie"`（magpie `127.0.0.1:3425/v1` 上的 `mistral/deepseek-v4-1-flash-1017`） | 当前段落机器检查，见下文 |
 | EPUB 语义翻译 | `semantic_translation_runner` 及 Web 工作台读取翻译 profile | 语义单元、结构标记及回填检查，不等同于页级段落门 |
 | 知识库入库翻译 | `knowledge_base_cli translate-kb --provider local` | 使用独立的入库翻译检查 |
-| OCR 校勘 | 当前 `proofread_profile = "deepseek_flash"` | 修正 OCR，不承担翻译 |
+| OCR 校勘 | 当前 `proofread_profile = "deepseek_flash_magpie"` | 修正 OCR，不承担翻译 |
 | 扫描 OCR | 本地 PP-OCRv6 medium；候选复识按书稿计划配置 | 独立于翻译 profile |
 | 单书 RAG | 独立配置，智谱 `embedding-3` | 正式取证显式用 hybrid；缺向量时报告不可用 |
+
+需要完全离线时，把 `[pipeline]` 的 `translation_profile` / `proofread_profile` 改回
+`local_llm`，并按本文启动下面的 vLLM 容器。`deepseek_flash_magpie` 的 `provider`
+写的是 `local`：这个字段选择的是日译中标点门禁口径（`local` 允许译成中文标点），
+而不是实际网络位置——magpie 仍在回环地址上。
 
 旧入口 `ingestion/pdf_text_agent.py` 没有纳入本次本地翻译接入。
 本地翻译不代表整个项目离线：校勘、目录解析、embedding 是否联网取决于各自配置。
