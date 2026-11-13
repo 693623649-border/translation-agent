@@ -51,6 +51,7 @@ from translation_agent.pipeline.book_pipeline import (
     resolve_translation_api_key,
     resolve_worker_counts,
     save_page_record,
+    strip_printed_folio_lines,
     strip_publication_metadata,
     strip_reviewed_publication_metadata,
     trim_before_next_title,
@@ -60,6 +61,72 @@ from translation_agent.pipeline.book_pipeline import (
 
 
 class UtilityTests(unittest.TestCase):
+    def test_null_chat_content_is_rejected_instead_of_persisted(self) -> None:
+        """A reasoning model can spend its whole budget and return null.
+
+        ``str(None)`` used to be written into the page checkpoint as the
+        literal translation ``"None"``, silently corrupting the book.  An
+        unusable completion must raise so the page stays resumable.
+        """
+
+        client = ChatCompletionsClient(
+            api_key="test",
+            api_base="http://127.0.0.1:9",
+            text_model="reasoning-model",
+        )
+        with patch.object(
+            client,
+            "_post",
+            return_value={
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"content": None},
+                    }
+                ]
+            },
+        ):
+            with self.assertRaises(RuntimeError) as raised:
+                client.chat_text("prompt", system="system")
+        self.assertIn("no assistant text", str(raised.exception))
+        self.assertIn("finish_reason='length'", str(raised.exception))
+
+    def test_chat_content_accepts_typed_blocks(self) -> None:
+        client = ChatCompletionsClient(
+            api_key="test",
+            api_base="http://127.0.0.1:9",
+            text_model="reasoning-model",
+        )
+        with patch.object(
+            client,
+            "_post",
+            return_value={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": [{"type": "text", "text": "译文"}]
+                        },
+                    }
+                ]
+            },
+        ):
+            self.assertEqual(
+                client.chat_text("prompt", system="system"),
+                "译文",
+            )
+
+    def test_strip_printed_folio_lines_only_removes_own_page_number(self) -> None:
+        text = "本文です。\n\n242"
+        self.assertEqual(strip_printed_folio_lines(text, 242), "本文です。\n")
+        # A different printed number is body content, not this page's folio.
+        self.assertEqual(strip_printed_folio_lines(text, 100), text)
+        # An inline number must never be treated as a folio line.
+        self.assertEqual(
+            strip_printed_folio_lines("1984年に書いた\n\n242", 242),
+            "1984年に書いた\n",
+        )
+
     def test_legacy_verify_cli_builds_typed_service_contract(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output"
@@ -2707,17 +2774,23 @@ class MappingAndCompilationTests(unittest.TestCase):
         self.assertIsNotNone(footnote_reference_style)
         self.assertIsNotNone(source_note_style)
         self.assertIsNotNone(heading_style.find(".//w:pageBreakBefore", namespace))
+        # The East-Asian family is resolved against the fonts this machine
+        # actually installed: naming an absent family makes the renderer drop
+        # every CJK glyph, so the package must never hard-code one that the
+        # host cannot resolve.
+        from translation_agent.pipeline.book_pipeline import _installed_cjk_font
+
         self.assertEqual(
             normal_style.find("w:rPr/w:rFonts", namespace).get(
                 f"{{{namespace['w']}}}eastAsia"
             ),
-            "SimSun",
+            _installed_cjk_font("SimSun"),
         )
         self.assertEqual(
             heading_style.find("w:rPr/w:rFonts", namespace).get(
                 f"{{{namespace['w']}}}eastAsia"
             ),
-            "Microsoft YaHei",
+            _installed_cjk_font("Microsoft YaHei"),
         )
         self.assertEqual(
             normal_style.find("w:rPr/w:spacing", namespace).get(

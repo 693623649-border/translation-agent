@@ -53,6 +53,7 @@ import zipfile
 import ssl
 import xml.etree.ElementTree as ET
 from collections import Counter, deque
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
@@ -716,6 +717,39 @@ def normalize_target_script(text: str, target_language: str) -> str:
     return normalized
 
 
+def _require_chat_content(response: Mapping[str, Any], service_name: str) -> str:
+    """Return the assistant text, refusing a null/empty completion.
+
+    A reasoning model can spend the entire ``max_tokens`` budget on hidden
+    reasoning and return ``content: null`` with ``finish_reason: length``.
+    ``str(None)`` would silently persist the literal string ``"None"`` as a
+    translation, so an unusable completion must fail the page instead and stay
+    resumable.
+    """
+
+    choices = response.get("choices") if isinstance(response, Mapping) else None
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    message = choice.get("message") if isinstance(choice, Mapping) else None
+    content = message.get("content") if isinstance(message, Mapping) else None
+    if isinstance(content, list):
+        content = "".join(
+            str(block.get("text") or "")
+            for block in content
+            if isinstance(block, Mapping)
+        )
+    if not isinstance(content, str) or not content.strip():
+        finish_reason = (
+            choice.get("finish_reason") if isinstance(choice, Mapping) else None
+        )
+        raise RuntimeError(
+            f"{service_name} returned no assistant text "
+            f"(finish_reason={finish_reason!r}); the model may have spent its "
+            "max_tokens budget on reasoning. Raise max_tokens or lower the "
+            "reasoning effort."
+        )
+    return content.strip()
+
+
 class ProviderHTTPError(RuntimeError):
     def __init__(self, service_name: str, status_code: int, detail: str) -> None:
         super().__init__(f"{service_name} HTTP {status_code}: {detail}")
@@ -858,11 +892,7 @@ class ChatCompletionsClient:
         }
         self._apply_thinking(payload)
         response = self._post("chat/completions", payload)
-        try:
-            content = response["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise RuntimeError("Unexpected chat response.") from exc
-        return parse_json_response(str(content))
+        return parse_json_response(_require_chat_content(response, self.service_name))
 
     def chat_text(self, prompt: str, *, system: str, max_tokens: int = 16384) -> str:
         payload: dict[str, Any] = {
@@ -876,10 +906,7 @@ class ChatCompletionsClient:
         }
         self._apply_thinking(payload)
         response = self._post("chat/completions", payload)
-        try:
-            return str(response["choices"][0]["message"]["content"]).strip()
-        except (KeyError, IndexError, TypeError) as exc:
-            raise RuntimeError("Unexpected chat response.") from exc
+        return _require_chat_content(response, self.service_name)
 
     def close(self) -> None:
         return
@@ -924,10 +951,7 @@ class DeepSeekClient(ChatCompletionsClient):
         }
         self._apply_thinking(payload)
         response = self._post("chat/completions", payload)
-        try:
-            return str(response["choices"][0]["message"]["content"]).strip()
-        except (KeyError, IndexError, TypeError) as exc:
-            raise RuntimeError("Unexpected DeepSeek chat response.") from exc
+        return _require_chat_content(response, self.service_name)
 
     def chat_text(self, prompt: str, *, system: str, max_tokens: int = 16384) -> str:
         return self._chat(prompt, system=system, max_tokens=max_tokens)
@@ -1520,10 +1544,11 @@ class ChatTranslator:
 3. 源文中每一个行首脚注编号及其对应定义全文都必须逐条保留并完整翻译；严禁合并、跳号、截断、只保留编号或省略出处。{numbered_requirement}
 4. 人名、书名、术语前后一致；无法确认的内容保留原文并标注 [存疑]。
 5. 输入来自 OCR。先依据源语言的语法和上下文修正明显的字符、断行和空格错误；无法可靠还原时标注 [原文存疑]，不要编造。
-6. 正文中出现的日语、英语及其他外语段落或引文也必须译成目标语言，不得整段保留未译；仅专名、必要术语和文献标识可按惯例保留原文。
-7. 如果目标是简体中文，必须使用中国大陆通行简体字与标点，不得输出繁体字。
-8. 只输出译文，不附加说明或质量报告。
-9. 这是翻译任务，不是校勘任务：必须把整页内容译成{target_language}，不得只修正错字后原样输出日文原文；除人名、作品名、文献标识的必要注音外，不得保留日文假名。
+6. 本页是整本书中的一页，首尾可能被页边界切断。若开头或结尾明显是半句、半个词，按上下文把中文译到自然收束即可，不要为此添加 [原文存疑]；只有真正无法辨认的字词才标注。
+7. 正文中出现的日语、英语及其他外语段落或引文也必须译成目标语言，不得整段保留未译；仅专名、必要术语和文献标识可按惯例保留原文。
+8. 如果目标是简体中文，必须使用中国大陆通行简体字与标点，不得输出繁体字。
+9. 只输出译文，不附加说明或质量报告。
+10. 这是翻译任务，不是校勘任务：必须把整页内容译成{target_language}，不得只修正错字后原样输出日文原文；除人名、作品名、文献标识的必要注音外，不得保留日文假名。
 
 原文：
 {chunk}
@@ -2305,6 +2330,7 @@ def translate_non_chinese_pages(
     translation_provider: str = "unspecified",
     translation_model: str = "unspecified",
     translation_identity: ModelIdentity | None = None,
+    page_offset: int | None = None,
 ) -> None:
     identity = translation_identity or ModelIdentity(
         provider=translation_provider,
@@ -2384,6 +2410,13 @@ def translate_non_chinese_pages(
         print(f"[translate] page={record.pdf_page} language={record.language} started")
         source_sha256 = record.effective_text_sha256
         source_physical_pages = record.effective_physical_pages
+        if page_offset is not None:
+            printed_page = record.pdf_page - page_offset
+            if printed_page > 0:
+                source_physical_pages = tuple(
+                    strip_printed_folio_lines(text, printed_page)
+                    for text in source_physical_pages
+                )
         translated_physical_pages: list[str] = []
         for physical_page_index, source_text in enumerate(
             source_physical_pages,
@@ -3195,6 +3228,39 @@ def trim_before_next_title(text: str, title: str) -> str:
             continue
         break
     return "\n".join(lines[:cut]).strip()
+
+
+def _resolved_page_offset(output_dir: Path) -> int | None:
+    """Read the printed/PDF page offset from an existing TOC, if any."""
+
+    path = output_dir / "toc.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    value = payload.get("page_offset") if isinstance(payload, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def strip_printed_folio_lines(text: str, printed_page: int) -> str:
+    """Drop a standalone source folio line before translation.
+
+    A vision OCR pass keeps the printed page number at the bottom of the
+    scan as if it were a body line.  Translating it preserves the number in
+    the reader text and trips the knowledge-base release gate, so the folio
+    is removed from the source before the model ever sees it.  Only an
+    isolated line equal to this page's own printed number is removed, so
+    years, citation coordinates, and numbered list items survive.
+    """
+
+    if printed_page <= 0:
+        return text
+    pattern = re.compile(rf"^\s*{printed_page}\s*$")
+    lines = text.splitlines()
+    kept = [line for line in lines if not pattern.fullmatch(line)]
+    if len(kept) == len(lines):
+        return text
+    return "\n".join(kept)
 
 
 def annotate_printed_page_markers(text: str, printed_pages: Iterable[int]) -> str:
@@ -4919,6 +4985,106 @@ def _docx_manifest_body_style(item: dict[str, Any]) -> str | None:
 
 
 
+#: CJK font candidates in preference order.  ``SimSun`` is the Windows
+#: standard and is kept first so a Windows render matches the historical
+#: output; macOS ships none of the Song/Ming families, so the fallbacks must
+#: name fonts that actually exist there.  Without a resolvable font the
+#: renderer silently drops every CJK glyph, which the render gate correctly
+#: reports as ``docx_render_cjk_glyphs_missing``.
+_CJK_FONT_CANDIDATES = (
+    "SimSun",
+    "Songti SC",
+    "STSong",
+    "Hiragino Sans GB",
+    "STHeiti",
+    "PingFang SC",
+    "Noto Serif CJK SC",
+    "Source Han Serif SC",
+)
+
+
+def _available_font_families() -> set[str]:
+    """Best-effort list of installed font family names (empty when unknown).
+
+    Uses fontconfig, which is what the LibreOffice render gate itself resolves
+    families through, so the answer matches the renderer's view of the system.
+    """
+
+    import shutil
+    import subprocess
+
+    fc_list = shutil.which("fc-list")
+    if fc_list:
+        try:
+            completed = subprocess.run(
+                [fc_list, "--format", "%{family}\n"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            completed = None
+        if completed is not None:
+            families: set[str] = set()
+            for line in completed.stdout.splitlines():
+                for name in line.split(","):
+                    name = name.strip()
+                    if name:
+                        families.add(name)
+            if families:
+                return families
+    return _macos_font_families()
+
+
+def _macos_font_families() -> set[str]:
+    """Read family names straight from the macOS font directories.
+
+    ``fc-list`` is not installed on a stock macOS, so the CoreText font files
+    themselves are the only reliable source.  Only the family names of the
+    candidate list matter here, so a cheap filename probe is enough.
+    """
+
+    if sys.platform != "darwin":
+        return set()
+    families: set[str] = set()
+    for directory in (
+        Path("/System/Library/Fonts"),
+        Path("/System/Library/Fonts/Supplemental"),
+        Path("/Library/Fonts"),
+        Path.home() / "Library/Fonts",
+    ):
+        if not directory.is_dir():
+            continue
+        for path in directory.iterdir():
+            if path.suffix.lower() not in {".ttf", ".ttc", ".otf"}:
+                continue
+            stem = path.stem
+            for candidate in _CJK_FONT_CANDIDATES:
+                if candidate.replace(" ", "") in stem.replace(" ", ""):
+                    families.add(candidate)
+    return families
+
+
+def _installed_cjk_font(preferred: str) -> str:
+    """Return ``preferred`` when installed, else the first usable CJK family.
+
+    The DOCX names an East-Asian font family.  If the rendering host lacks it,
+    LibreOffice substitutes nothing and every CJK glyph comes out blank, which
+    the render gate reports as ``docx_render_cjk_glyphs_missing``.  Resolving
+    the family against the fonts this machine really has keeps the package
+    portable between Windows (SimSun) and macOS (Songti SC / Hiragino).
+    """
+
+    available = _available_font_families()
+    if not available or preferred in available:
+        return preferred
+    for candidate in _CJK_FONT_CANDIDATES:
+        if candidate in available:
+            return candidate
+    return preferred
+
+
 def _set_docx_style_font(
     style: Any,
     *,
@@ -4938,13 +5104,45 @@ def _set_docx_style_font(
     fonts = rpr.get_or_add_rFonts()
     fonts.set(qn("w:ascii"), latin)
     fonts.set(qn("w:hAnsi"), latin)
-    fonts.set(qn("w:eastAsia"), east_asia)
+    # Resolve the CJK family against what this machine actually installed.
+    # A missing family renders every CJK glyph blank, which the render gate
+    # reports as ``docx_render_cjk_glyphs_missing``.
+    fonts.set(qn("w:eastAsia"), _installed_cjk_font(east_asia))
     fonts.set(qn("w:cs"), latin)
     spacing = rpr.find(qn("w:spacing"))
     if spacing is None:
         spacing = OxmlElement("w:spacing")
         rpr.append(spacing)
     spacing.set(qn("w:val"), "0")
+
+
+def _enable_cjk_punctuation_compression(document: Any) -> None:
+    """Let the layout engine compress/hang CJK punctuation inside the margin.
+
+    A justified Chinese paragraph puts a full-width opening quote or dash at
+    the end of a line.  Without ``w:overflowPunct`` the renderer pushes that
+    glyph past the right margin, so the rendered page reports text outside the
+    printable area even though the paragraph itself is correct.  These four
+    compatibility switches are the standard Word settings for Chinese typesetting
+    and keep every glyph inside the text column.
+    """
+
+    try:
+        from docx.oxml.ns import qn  # type: ignore[import-not-found]
+    except ImportError:  # pragma: no cover - python-docx is a hard dependency here
+        return
+    settings = document.settings.element
+    for tag, value in (
+        ("w:overflowPunct", "false"),
+        ("w:autoSpaceDE", "true"),
+        ("w:autoSpaceDN", "true"),
+        ("w:kinsoku", "true"),
+    ):
+        node = settings.find(qn(tag))
+        if node is None:
+            node = settings.makeelement(qn(tag), {})
+            settings.append(node)
+        node.set(qn("w:val"), value)
 
 
 def _configure_book_docx_styles(document: Any) -> str:
@@ -4967,6 +5165,7 @@ def _configure_book_docx_styles(document: Any) -> str:
     normal.paragraph_format.space_before = Pt(0)
     normal.paragraph_format.space_after = Pt(0)
     normal.paragraph_format.widow_control = True
+    _enable_cjk_punctuation_compression(document)
 
     title_style_name = "Codex Book Title"
     try:
@@ -7240,6 +7439,7 @@ def _main_unlocked(
                     translation_provider=args.translation_provider,
                     translation_model=translation_identity.model,
                     translation_identity=translation_identity,
+                    page_offset=_resolved_page_offset(output_dir),
                 )
             finally:
                 if local_settings is not None:

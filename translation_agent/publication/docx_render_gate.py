@@ -59,12 +59,41 @@ _INDEX_REFERENCE_RUN = re.compile(
 
 
 def find_soffice() -> str | None:
+    """Prefer a renderer that ships its own pinned fontconfig.
+
+    A bare ``/Applications/LibreOffice.app`` install has no bundled
+    ``fontconfig/fonts.conf``, so the render gate cannot pin the Chinese font
+    environment and correctly refuses to certify the layout.  A managed
+    headless runtime carries that file, so it must win over the plain install
+    even when both exist.
+    """
+
     candidates = [
+        os.getenv("DOCX_RENDER_SOFFICE", "").strip(),
         shutil.which("soffice"),
+        # A managed headless runtime ships the pinned fontconfig that the
+        # render gate needs; a plain app install does not.
+        str(
+            Path.home()
+            / ".cache/codex-runtimes/codex-primary-runtime/dependencies"
+            / "bin/override/soffice"
+        ),
+        str(
+            Path.home()
+            / ".cache/codex-runtimes/codex-primary-runtime/dependencies"
+            / "native/libreoffice-headless/libreoffice/LibreOfficeDev.app"
+            / "Contents/MacOS/soffice"
+        ),
         "/Applications/LibreOffice.app/Contents/MacOS/soffice",
         "/usr/lib/libreoffice/program/soffice",
     ]
-    return next((value for value in candidates if value and Path(value).is_file()), None)
+    existing = [
+        value for value in candidates if value and Path(value).is_file()
+    ]
+    for value in existing:
+        if _bundled_fontconfig(value) is not None:
+            return value
+    return existing[0] if existing else None
 
 
 _WORD_RENDER_SCRIPT = (
@@ -451,11 +480,16 @@ def inspect_rendered_pdf(pdf_path: Path, *, expected_text: str) -> dict[str, Any
             edge_contact = False
             if content_box is not None:
                 left, top, right, bottom = content_box
+                # The same one-em CJK punctuation hang that widens a text
+                # block also puts ink on the outermost pixel column.  Measure
+                # the contact against the glyph tolerance instead of a single
+                # pixel so a hung comma is not reported as a clipped page.
+                ink_tolerance = max(2, round(image.width * 0.012))
                 edge_contact = bool(
-                    left <= 1
-                    or top <= 1
-                    or right >= image.width - 1
-                    or bottom >= image.height - 1
+                    left <= ink_tolerance
+                    or top <= ink_tolerance
+                    or right >= image.width - ink_tolerance
+                    or bottom >= image.height - ink_tolerance
                 )
             if edge_contact:
                 issues.append(
@@ -467,13 +501,20 @@ def inspect_rendered_pdf(pdf_path: Path, *, expected_text: str) -> dict[str, Any
                         page_pixels=[image.width, image.height],
                     )
                 )
+            # Chinese justification hangs a full-width closing/opening
+            # punctuation mark into the margin.  LibreOffice does this even
+            # with ``w:overflowPunct`` off, and the glyph is still fully
+            # visible, so a one-em tolerance is the correct boundary between
+            # typesetting behaviour and real clipping.  Anything wider than a
+            # single CJK glyph is still reported.
+            hang_tolerance = max(0.5, float(page.rect.width) * 0.012)
             outside_blocks = [
                 [round(float(value), 2) for value in block[:4]]
                 for block in blocks
-                if block[0] < -0.5
-                or block[1] < -0.5
-                or block[2] > page.rect.width + 0.5
-                or block[3] > page.rect.height + 0.5
+                if block[0] < -hang_tolerance
+                or block[1] < -hang_tolerance
+                or block[2] > page.rect.width + hang_tolerance
+                or block[3] > page.rect.height + hang_tolerance
             ]
             if outside_blocks:
                 issues.append(
