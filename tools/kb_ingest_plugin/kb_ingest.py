@@ -85,6 +85,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from orchestration.env import load_project_env
+
 DEFAULT_KNOWLEDGE_BASE = "knowledge_base.jsonl"
 META_SIDECAR = "knowledge_base.meta.jsonl"
 INGEST_REPORT = "audit/kb-ingest-report.json"
@@ -97,51 +99,6 @@ CHUNK_CHARS = 4000
 MAX_HUNKS = 40
 
 SOURCE_SUFFIXES = frozenset({".txt", ".text", ".md", ".markdown", ".docx", ".epub", ".pdf"})
-
-# ── project .env (never overrides an already-exported variable) ───────────────
-
-_ENV_LOADED = False
-
-
-def load_project_env() -> None:
-    """Export unset keys from the project ``.env`` into ``os.environ``.
-
-    The language gate and the optional embedding registration read keys from the
-    environment.  A CLI launched from a shell that never sourced ``.env`` would
-    silently degrade to lexical-only retrieval, so the same loader every other
-    entrypoint uses is applied here.  Existing variables always win and a
-    malformed line is skipped rather than fatal.
-
-    Returns
-    -------
-    None
-        The process environment is updated in place, once per process.
-    """
-
-    global _ENV_LOADED
-    if _ENV_LOADED:
-        return
-    _ENV_LOADED = True
-    path = PROJECT_ROOT / ".env"
-    if not path.is_file():
-        return
-    try:
-        text = path.read_text(encoding="utf-8-sig")
-    except OSError:
-        return
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        if not key or key in os.environ:
-            continue
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        os.environ[key] = value
-
 
 # ── stdout guard ─────────────────────────────────────────────────────────────
 
@@ -2610,7 +2567,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
 
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    load_project_env()
+    load_project_env(PROJECT_ROOT)
     if "--stdin-json" in raw_argv:
         try:
             payload = run_request(_stdin_request())

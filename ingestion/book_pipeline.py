@@ -58,6 +58,7 @@ from orchestration.pipeline_runtime import (
     StartRateLimiter,
     retry_with_backoff,
 )
+from orchestration.env import load_env_file
 from publication.language_detection import detect_language
 from publication.publication_verifier import verify_publication
 from publication.docx_footnotes import patch_docx_footnotes, replace_with_retry
@@ -326,22 +327,6 @@ _UNREADABLE_OCR_RE = re.compile(
     r")\s*(?:[，,：:].*)?(?:\]|】|\)|）)?[。.]?(?:\s*```)?",
     flags=re.I,
 )
-
-
-def load_env_file(path: Path) -> None:
-    if not path.exists():
-        return
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
 
 
 def write_json(path: Path, value: Any) -> None:

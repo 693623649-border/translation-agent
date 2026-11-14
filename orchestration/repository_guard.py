@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import re
 import subprocess
 from dataclasses import dataclass
@@ -25,6 +26,20 @@ SECRET_PATTERNS = (
     re.compile(rb"\bsk-[A-Za-z0-9_-]{20,}\b"),
     re.compile(rb"\bAKIA[0-9A-Z]{16}\b"),
 )
+ARCHITECTURE_ROOTS = (
+    "frontend",
+    "ingestion",
+    "knowledge",
+    "orchestration",
+    "pipeline_graph",
+    "publication",
+    "translation",
+    "tools",
+)
+SHARED_DEFINITION_OWNERS = {
+    "load_env_file": "orchestration/env.py",
+    "load_project_env": "orchestration/env.py",
+}
 
 
 @dataclass(frozen=True)
@@ -103,6 +118,50 @@ def scan_repository(
     return tuple(issues)
 
 
+def scan_architecture(root: Path, paths: Sequence[str]) -> tuple[GuardIssue, ...]:
+    """Reject copied shared helpers at the production-module boundary."""
+
+    issues: list[GuardIssue] = []
+    for relative in paths:
+        normalized = relative.replace("\\", "/")
+        if not normalized.endswith(".py"):
+            continue
+        if not any(
+            normalized.startswith(f"{directory}/")
+            for directory in ARCHITECTURE_ROOTS
+        ):
+            continue
+        path = root / relative
+        try:
+            source = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        try:
+            tree = ast.parse(source, filename=normalized)
+        except SyntaxError as exc:
+            issues.append(
+                GuardIssue(
+                    "invalid_python_syntax",
+                    normalized,
+                    f"{exc.msg} at line {exc.lineno}",
+                )
+            )
+            continue
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            owner = SHARED_DEFINITION_OWNERS.get(node.name)
+            if owner is not None and normalized != owner:
+                issues.append(
+                    GuardIssue(
+                        "duplicate_shared_implementation",
+                        normalized,
+                        f"{node.name} is owned by {owner}; import it instead of copying it",
+                    )
+                )
+    return tuple(issues)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
@@ -113,10 +172,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = args.root.expanduser().resolve()
-    issues = scan_repository(
-        root,
-        tracked_files(root),
-        max_bytes=args.max_mb * 1024 * 1024,
+    paths = tracked_files(root)
+    issues = (
+        *scan_repository(
+            root,
+            paths,
+            max_bytes=args.max_mb * 1024 * 1024,
+        ),
+        *scan_architecture(root, paths),
     )
     for issue in issues:
         print(f"[{issue.code}] {issue.path}: {issue.detail}")

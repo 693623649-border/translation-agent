@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from orchestration.repository_guard import scan_repository
+from orchestration.repository_guard import scan_architecture, scan_repository
 
 
 class RepositoryGuardTests(unittest.TestCase):
@@ -37,6 +37,30 @@ class RepositoryGuardTests(unittest.TestCase):
             root = Path(directory)
             (root / "README.md").write_text("safe\n", encoding="utf-8")
             self.assertEqual(scan_repository(root, ("README.md",)), ())
+
+    def test_rejects_copied_shared_env_loader(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "orchestration").mkdir()
+            (root / "ingestion").mkdir()
+            (root / "orchestration" / "env.py").write_text(
+                "def load_env_file(path):\n    pass\n",
+                encoding="utf-8",
+            )
+            (root / "ingestion" / "copy.py").write_text(
+                "def load_env_file(path):\n    pass\n",
+                encoding="utf-8",
+            )
+
+            issues = scan_architecture(
+                root,
+                ("orchestration/env.py", "ingestion/copy.py"),
+            )
+
+        self.assertEqual(
+            [(issue.code, issue.path) for issue in issues],
+            [("duplicate_shared_implementation", "ingestion/copy.py")],
+        )
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ except ImportError:  # optional legacy dependency
     AuthenticationError = RuntimeError  # type: ignore[assignment]
     OpenAI = None  # type: ignore[assignment]
 from PIL import Image
+from orchestration.env import load_env_file
 try:
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_LEFT
@@ -161,24 +162,6 @@ PROVIDER_PROFILES: dict[str, ProviderProfile] = {
         base_url_env_aliases=("DEEPSEEK_BASE_URL",),
     ),
 }
-
-
-def load_env_file(path: Path) -> None:
-    if not path.exists():
-        return
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].strip()
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
 
 
 def slugify(value: str, max_len: int = 80) -> str:

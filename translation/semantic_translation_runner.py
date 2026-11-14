@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 
 from orchestration.pipeline_profiles import ModelProfile, load_pipeline_profiles
+from orchestration.env import load_env_file
 from translation.semantic_apply import SemanticApplyError, validate_translation_pair
 
 
@@ -73,25 +74,6 @@ def _atomic_text(path: Path, value: str) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-
-
-def load_env_file(path: Path) -> None:
-    """Load simple KEY=VALUE secrets without executing the file as shell code."""
-    if not path.is_file():
-        return
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        key, value = line.split("=", 1)
-        key = key.strip()
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
-            continue
-        value = value.strip().strip('"').strip("'")
-        if key not in os.environ:
-            os.environ[key] = value
 
 
 def load_glossary(path: Path | None) -> dict[str, str]:
