@@ -66,6 +66,9 @@ class GlobalKnowledgeBaseTests(unittest.TestCase):
         result = sync_outputs(self.outputs, self.db)
         self.assertEqual(result["workspaces"], 3)
         self.assertEqual(status(self.db)["integrity"], "ok")
+        self.assertEqual(
+            status(self.db, check_integrity=False)["integrity"], "not_checked"
+        )
         self.assertTrue(verify_sources(self.db)["current"])
         self.assertEqual((legacy / "knowledge_base.jsonl").read_bytes(), before)
         self.assertEqual(len(search("正式正文", db_path=self.db)), 2)

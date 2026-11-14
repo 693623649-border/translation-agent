@@ -559,7 +559,7 @@ def shelf(limit: int = 200, *, db: str | Path | None = None) -> dict[str, Any]:
     path = global_db_path(db)
     try:
         with _stdout_to_stderr():
-            report = module.status(path)
+            report = module.status(path, check_integrity=False)
     except (ValueError, OSError) as exc:
         raise CorpusError(str(exc)) from exc
     rows = sorted(

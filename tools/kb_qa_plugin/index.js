@@ -360,10 +360,13 @@ function renderLibrary(value) {
   const shelf = value.shelf ?? []
   const kinds = meta.chunks_by_kind ?? {}
   const total = meta.workspace_count
+  const integrity = meta.integrity === 'not_checked'
+    ? '未检查（快速书目）'
+    : meta.integrity ?? '未知'
   const lines = [
     `本地书库：${total ?? '?'} 个工作区，${kinds.knowledge_base ?? 0} 个阅读块`
     + `（原文页 ${kinds.source_page ?? 0}，章节存档 ${kinds.chapter_snapshot ?? 0}）。`,
-    `索引构建于 ${meta.built_at ?? '未知'}，完整性 ${meta.integrity ?? '未知'}，中文质量门 ${meta.chinese_gate ?? '未知'}。`,
+    `索引构建于 ${meta.built_at ?? '未知'}，完整性 ${integrity}，中文质量门 ${meta.chinese_gate ?? '未知'}。`,
     '',
     `藏书（按可检索块数排序，本次列出 ${shelf.length} 条）：`,
   ]

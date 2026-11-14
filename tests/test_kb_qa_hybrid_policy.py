@@ -241,6 +241,38 @@ class HybridPolicyTests(unittest.TestCase):
         self.assertEqual(result["diagnostics"]["discovery_skipped"], "workspace_scope")
         self.assertEqual([hit["id"] for hit in result["hits"]], ["hybrid"])
 
+    def test_shelf_skips_integrity_scan(self):
+        captured = {}
+
+        def status(_path, *, check_integrity=True):
+            captured["check_integrity"] = check_integrity
+            return {
+                "database": str(self.db),
+                "workspace_count": 1,
+                "chunks_by_kind": {},
+                "integrity": "not_checked",
+                "workspaces": [
+                    {
+                        "name": "book",
+                        "reader_chunks": 1,
+                        "page_chunks": 0,
+                        "archive_chunks": 0,
+                        "report_status": "missing",
+                    }
+                ],
+            }
+
+        with patch.object(
+            qa,
+            "_load_global_module",
+            return_value=SimpleNamespace(status=status),
+        ):
+            result = qa.shelf(limit=10, db=self.db)
+
+        self.assertFalse(captured["check_integrity"])
+        self.assertEqual(result["global"]["integrity"], "not_checked")
+        self.assertEqual(result["shelf"][0]["workspace"], "book")
+
     def test_load_global_module_real_import(self):
         mod = qa._load_global_module()
         self.assertIsNotNone(mod)

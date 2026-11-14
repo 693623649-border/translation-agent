@@ -809,7 +809,18 @@ def sync_outputs(outputs_root: Path | str = DEFAULT_OUTPUTS,
     return {**result, "counts": dict(totals), "mode": "incremental" if reusable else "full"}
 
 
-def status(db_path: Path | str = DEFAULT_DB) -> dict[str, Any]:
+def status(
+    db_path: Path | str = DEFAULT_DB,
+    *,
+    check_integrity: bool = True,
+) -> dict[str, Any]:
+    """Return index metadata and workspace counts.
+
+    ``PRAGMA integrity_check`` scans the whole database. It is valuable for an
+    explicit health check but costs more than a catalogue lookup on a large
+    index, so callers that only need the shelf can opt out.
+    """
+
     path = Path(db_path).expanduser().resolve()
     if not path.is_file():
         raise ValueError(f"Global knowledge base does not exist: {path}")
@@ -823,7 +834,11 @@ def status(db_path: Path | str = DEFAULT_DB) -> dict[str, Any]:
         ]
         kinds = dict(db.execute("SELECT kind, count(*) FROM chunks GROUP BY kind"))
         assets = dict(db.execute("SELECT kind, count(*) FROM assets GROUP BY kind"))
-        integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+        integrity = (
+            db.execute("PRAGMA integrity_check").fetchone()[0]
+            if check_integrity
+            else "not_checked"
+        )
     return {"database": str(path), **meta, "schema_version": SCHEMA_VERSION,
             "workspace_count": len(workspaces), "workspaces": workspaces,
             "chunks_by_kind": kinds, "assets_by_kind": assets,
