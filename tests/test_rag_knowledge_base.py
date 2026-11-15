@@ -24,6 +24,7 @@ from translation_agent.knowledge.rag_knowledge_base import (
     load_metadata_sidecar,
     manifest_path_for,
     metadata_sidecar_path_for,
+    read_rag_manifest,
     vector_index_path_for,
     zhipu_embedding_enabled,
 )
@@ -105,6 +106,115 @@ class RagKnowledgeBaseTests(unittest.TestCase):
 
     def _write(self, rows: list[dict[str, object]] | None = None) -> None:
         write_knowledge_base(self.knowledge_path, rows or ROWS)
+
+    def test_public_readers_avoid_duplicate_loading(self) -> None:
+        self._write()
+        build_embedding_index(self.knowledge_path, FakeEmbeddingProvider())
+        original_open = Path.open
+        for reader in (read_rag_manifest, RagKnowledgeBase.open):
+            with self.subTest(reader=reader.__name__):
+                reads: list[Path] = []
+
+                def record(path, *args, **kwargs):
+                    reads.append(path)
+                    return original_open(path, *args, **kwargs)
+
+                with patch.object(Path, "open", record):
+                    reader(self.knowledge_path)
+                for path in (self.knowledge_path, vector_index_path_for(self.knowledge_path), manifest_path_for(self.knowledge_path)):
+                    expected = 2 if path == vector_index_path_for(self.knowledge_path) else 1
+                    if reader == RagKnowledgeBase.open and path == self.knowledge_path:
+                        expected = 2
+                    self.assertEqual(reads.count(path), expected, str(path))
+
+    def test_public_readers_preserve_vector_io_errors(self) -> None:
+        self._write()
+        build_embedding_index(self.knowledge_path, FakeEmbeddingProvider())
+        index_path = vector_index_path_for(self.knowledge_path)
+        original_open = Path.open
+
+        def denied(path, *args, **kwargs):
+            if path == index_path:
+                raise PermissionError("vector fixture is unreadable")
+            return original_open(path, *args, **kwargs)
+
+        with patch.object(Path, "open", denied):
+            for reader in (read_rag_manifest, RagKnowledgeBase.open):
+                with self.subTest(reader=reader.__name__):
+                    with self.assertRaises(PermissionError):
+                        reader(self.knowledge_path)
+
+    def test_stale_vector_checksum_rejected_before_full_allocation(self) -> None:
+        self._write()
+        build_embedding_index(self.knowledge_path, FakeEmbeddingProvider())
+        index_path = vector_index_path_for(self.knowledge_path)
+        with index_path.open("ab") as stream:
+            stream.write(b" " * (4 * 1024 * 1024))
+        original_read = Path.read_bytes
+
+        def bounded(path):
+            if path == index_path:
+                self.fail("Stale vector file must not be read into memory in full")
+            return original_read(path)
+
+        with patch.object(Path, "read_bytes", bounded):
+            for reader in (read_rag_manifest, RagKnowledgeBase.open):
+                with self.subTest(reader=reader.__name__):
+                    with self.assertRaises(RagIndexStaleError):
+                        reader(self.knowledge_path)
+
+    def test_public_readers_fully_validate_rechecksummed_vectors(self) -> None:
+        self._write()
+        build_embedding_index(self.knowledge_path, FakeEmbeddingProvider())
+        index_path = vector_index_path_for(self.knowledge_path)
+        manifest_path = manifest_path_for(self.knowledge_path)
+        original = [json.loads(line) for line in index_path.read_text().splitlines()]
+        manifest = json.loads(manifest_path.read_text())
+        mutations = {
+            "wrong_dimensions": lambda items: items[1].update(embedding=[1.0]),
+            "zero_vector": lambda items: items[1].update(embedding=[0.0] * 3),
+            "non_finite": lambda items: items[1].update(embedding=[float("nan"), 1.0, 1.0]),
+            "boolean": lambda items: items[1].update(embedding=[True, 1.0, 1.0]),
+            "duplicate_id": lambda items: items[2].update(id=items[1]["id"]),
+            "unknown_id": lambda items: items[1].update(id="c" * 40),
+            "reordered_ids": lambda items: items.__setitem__(slice(1, None), items[:0:-1]),
+            "missing_vector": lambda items: items.pop(),
+            "wrong_header_count": lambda items: items[0].update(chunk_count=99),
+            "wrong_corpus_digest": lambda items: items[0].update(documents_sha256="wrong"),
+            "provider_disagreement": lambda items: items[0].update(provider="other"),
+            "model_disagreement": lambda items: items[0].update(model="other"),
+        }
+        for name, mutate in mutations.items():
+            items = json.loads(json.dumps(original))
+            mutate(items)
+            payload = ("\n".join(json.dumps(item) for item in items) + "\n").encode()
+            index_path.write_bytes(payload)
+            manifest["retrieval"]["embedding"]["index_sha256"] = hashlib.sha256(payload).hexdigest()
+            manifest_path.write_text(json.dumps(manifest))
+            for reader in (read_rag_manifest, RagKnowledgeBase.open):
+                with self.subTest(case=name, reader=reader.__name__):
+                    with self.assertRaises((RagFormatError, RagIndexStaleError)):
+                        reader(self.knowledge_path)
+
+    def test_public_readers_reject_invalid_rechecksummed_corpus(self) -> None:
+        self._write()
+        manifest_path = manifest_path_for(self.knowledge_path)
+        manifest = json.loads(manifest_path.read_text())
+        cases = [
+            [dict(ROWS[0], content=""), ROWS[1]],
+            [dict(ROWS[0], chapter_order=True), ROWS[1]],
+            [ROWS[0], ROWS[0]],
+            [dict(ROWS[0], extra="field"), ROWS[1]],
+        ]
+        for rows in cases:
+            payload = ("\n".join(json.dumps(row) for row in rows) + "\n").encode()
+            self.knowledge_path.write_bytes(payload)
+            manifest["documents"]["sha256"] = hashlib.sha256(payload).hexdigest()
+            manifest_path.write_text(json.dumps(manifest))
+            for reader in (read_rag_manifest, RagKnowledgeBase.open):
+                with self.subTest(rows=rows, reader=reader.__name__):
+                    with self.assertRaises(RagFormatError):
+                        reader(self.knowledge_path)
 
     def test_runtime_diagnostics_alias_cache_and_author_filter(self):
         self._write()

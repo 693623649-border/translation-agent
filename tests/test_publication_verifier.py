@@ -29,6 +29,7 @@ from translation_agent.publication.publication_verifier import (
     _canonical_visible_text,
     _citation_inventory,
     _docx_document_payload,
+    _docx_expectations,
     _docx_markdown_body,
     _docx_positive_footnote_texts,
     _expected_chapter_end_pages,
@@ -181,6 +182,20 @@ class PublicationVerifierTests(unittest.TestCase):
         self.assertEqual(
             _canonical_visible_text(str(chapters[0]["text"])), expected
         )
+
+    def test_docx_quote_expectations_match_published_soft_breaks(self) -> None:
+        from docx import Document
+
+        source = "# 引文\n\n> 中文引文第一行\n> 继续中文末尾。\n>\n> English quoted\n> continuation.\n"
+        chapters = self.root / "quote-soft-breaks"
+        chapters.mkdir()
+        (chapters / "001.md").write_text(source, encoding="utf-8")
+        selected = [{"id": "quote", "sequence": 1, "display_title": "引文", "filename": "001.md", "reviewed_override": False}]
+        path = self.root / "quote-soft-breaks.docx"
+        build_docx(path, chapters, selected, book_title="引文测试")
+        actual = [_canonical_visible_text(paragraph.text) for paragraph in Document(path).paragraphs if paragraph.style.name == "Quote"]
+        self.assertEqual(["中文引文第一行继续中文末尾。", "English quoted continuation."], actual)
+        self.assertEqual(actual, _docx_expectations(selected, {"quote": source})["quotes"]["quote"])
 
     def test_standard_footnote_inventory_keeps_legacy_markers_out_of_contract(self) -> None:
         inventory = _citation_inventory(

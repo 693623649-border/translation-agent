@@ -25,7 +25,7 @@ import hashlib
 import json
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -41,7 +41,6 @@ from translation_agent.knowledge.rag_knowledge_base import (
     load_metadata_sidecar,
     manifest_path_for,
     metadata_sidecar_path_for,
-    read_rag_manifest,
     vector_index_path_for,
 )
 
@@ -70,13 +69,9 @@ def _zhipu_provider(args: argparse.Namespace) -> ZhipuEmbeddingProvider:
 
 
 def _provider_from_manifest(
-    knowledge_base_path: Path,
+    manifest: Mapping[str, Any],
     args: argparse.Namespace,
 ) -> ZhipuEmbeddingProvider | None:
-    try:
-        manifest = read_rag_manifest(knowledge_base_path)
-    except RagError:
-        return None
     embedding = manifest["retrieval"]["embedding"]
     if embedding.get("status") != "ready" or embedding.get("provider") != "zhipu":
         return None
@@ -331,7 +326,7 @@ def _command_retrieve(args: argparse.Namespace, stdout: TextIO) -> int:
     # otherwise default to hybrid ranking per the retrieval plan.
     mode = args.mode or ("semantic" if args.semantic else "hybrid")
     provider = (
-        _provider_from_manifest(knowledge_base_path, args)
+        _provider_from_manifest(knowledge_base.manifest, args)
         if mode in ("semantic", "hybrid")
         else None
     )

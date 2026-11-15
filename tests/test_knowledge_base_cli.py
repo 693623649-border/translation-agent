@@ -190,6 +190,27 @@ class KnowledgeBaseCliTests(unittest.TestCase):
         self.assertEqual(payload["embedding"]["status"], "ready")
         self.assertEqual(payload["registered"]["provider"], "zhipu")
 
+    def test_hybrid_reuses_validated_manifest_without_network(self) -> None:
+        with patch("translation_agent.cli.knowledge_base_cli.ZhipuEmbeddingProvider", FakeZhipuProvider):
+            self.assertEqual(main(["register", str(self.output)], io.StringIO()), 0)
+            reads: list[Path] = []
+            original_open = Path.open
+
+            def record(path, *args, **kwargs):
+                reads.append(path)
+                return original_open(path, *args, **kwargs)
+
+            stdout = io.StringIO()
+            with patch.object(Path, "open", record):
+                code = main(["retrieve", str(self.output), "量子问题", "--mode", "hybrid", "--top-k", "1"], stdout)
+        payload = _json(stdout)
+        self.assertEqual(code, 0)
+        self.assertTrue(payload["semantic_used"])
+        self.assertEqual(payload["retrieval_mode"], "hybrid")
+        self.assertEqual(payload["hits"][0]["id"], "a" * 40)
+        self.assertEqual(reads.count(self.kb), 2)
+        self.assertEqual(reads.count(vector_index_path_for(self.kb)), 2)
+
     def test_retrieve_uses_semantic_when_requested_and_index_ready(self) -> None:
         with patch("translation_agent.cli.knowledge_base_cli.ZhipuEmbeddingProvider", FakeZhipuProvider):
             self.assertEqual(main(["register", str(self.output)], io.StringIO()), 0)
@@ -248,6 +269,27 @@ class KnowledgeBaseCliTests(unittest.TestCase):
         self.assertEqual(payload["embedding"]["status"], "awaiting_provider")
         self.assertFalse(payload["metadata"]["exists"])
         self.assertEqual(payload["metadata"]["coverage"], 0.0)
+
+    def test_vector_io_error_does_not_rewrite_ready_manifest(self) -> None:
+        from translation_agent.knowledge.rag_knowledge_base import build_embedding_index, manifest_path_for
+
+        build_embedding_index(self.kb, FakeZhipuProvider())
+        manifest_path = manifest_path_for(self.kb)
+        before = manifest_path.read_bytes()
+        index_path = vector_index_path_for(self.kb)
+        original_open = Path.open
+
+        def denied(path, *args, **kwargs):
+            if path == index_path:
+                raise PermissionError("vector fixture is unreadable")
+            return original_open(path, *args, **kwargs)
+
+        stdout = io.StringIO()
+        with patch.object(Path, "open", denied), patch("translation_agent.cli.knowledge_base_cli.load_env_file"):
+            code = main(["retrieve", str(self.output), "量子", "--mode", "hybrid"], stdout)
+        self.assertEqual(code, 1)
+        self.assertEqual(manifest_path.read_bytes(), before)
+        self.assertEqual(json.loads(before)["retrieval"]["embedding"]["status"], "ready")
 
     def test_status_reports_metadata_coverage(self) -> None:
         metadata_sidecar_path_for(self.kb).write_text(

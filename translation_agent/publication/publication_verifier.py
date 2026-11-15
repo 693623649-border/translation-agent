@@ -836,8 +836,14 @@ def _docx_expectations(
                         )
                 tables.append(shape)
             elif tag == "blockquote":
+                from translation_agent.pipeline.book_pipeline import (
+                    _docx_fold_soft_breaks,
+                )
+
                 values = [
-                    _canonical_visible_text(_visible_text(node))
+                    _canonical_visible_text(
+                        _docx_fold_soft_breaks(_visible_text(node))
+                    )
                     for node in element
                     if _local_name(node) == "p" and _visible_text(node)
                 ]

@@ -1,4 +1,5 @@
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -106,6 +107,75 @@ class GlobalKnowledgeBaseTests(unittest.TestCase):
         sync_outputs(self.outputs, self.db)
         hits = search("台湾儿少NGO 人口贩卖", db_path=self.db)
         self.assertEqual(hits[0]["workspace"], "traditional")
+
+
+class SearchAndQuickStatusTests(unittest.TestCase):
+    setUp = GlobalKnowledgeBaseTests.setUp
+    _workspace = GlobalKnowledgeBaseTests._workspace
+
+    def test_search_normalizes_content_once_for_exact_and_terms_matches(self):
+        folder = self._workspace("book")
+        path = folder / "knowledge_base.jsonl"
+        row = json.loads(path.read_text(encoding="utf-8"))
+        row["content"] = "ＡＬＰＨＡ beta 正文。"
+        path.write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        sync_outputs(self.outputs, self.db)
+        for query in ("alpha", "alpha missing"):
+            with self.subTest(query=query), patch.object(
+                kb_index, "_normalize_search_text", wraps=kb_index._normalize_search_text
+            ) as normalize:
+                hits = search(query, db_path=self.db)
+                self.assertEqual(len(hits), 1)
+                self.assertEqual(hits[0]["excerpt"], row["content"])
+                self.assertEqual(
+                    [call.args[0] for call in normalize.call_args_list],
+                    [query, row["content"]],
+                )
+
+    def test_title_only_match_keeps_title_excerpt(self):
+        self._workspace("book")
+        sync_outputs(self.outputs, self.db)
+        hits = search("第一章", db_path=self.db)
+        self.assertEqual(hits[0]["excerpt"], "[标题匹配] 第一章")
+
+    def test_quick_status_skips_integrity_check_and_preserves_coverage(self):
+        self._workspace("book", page=True)
+        sync_outputs(self.outputs, self.db)
+        statements = []
+        connect = sqlite3.connect
+
+        def traced_connect(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        with patch.object(kb_index.sqlite3, "connect", traced_connect):
+            full = status(self.db)
+            self.assertIn("PRAGMA integrity_check", statements)
+            statements.clear()
+            quick = status(self.db, quick=True)
+        self.assertFalse(any("integrity_check" in sql.lower() for sql in statements))
+        self.assertEqual(full["integrity"], "ok")
+        self.assertEqual(quick, {**full, "integrity": None})
+
+    def test_cli_status_quick_and_default(self):
+        self._workspace("book")
+        sync_outputs(self.outputs, self.db)
+        for flags, integrity in (([], "ok"), (["--quick"], None)):
+            with self.subTest(flags=flags), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                self.assertEqual(kb_index.main(["--db", str(self.db), "status", *flags]), 0)
+                payload = json.loads(stdout.getvalue())
+                self.assertEqual(payload["integrity"], integrity)
+                self.assertEqual(payload["workspace_count"], 1)
+
+    def test_cli_rejects_quick_outside_status(self):
+        for arguments in (["--quick", "status"], ["sync", "--quick"],
+                          ["verify", "--quick"], ["search", "query", "--quick"],
+                          ["evaluate", "--cases", "unused.json", "--quick"]):
+            with self.subTest(arguments=arguments), patch("sys.stderr", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as error:
+                    kb_index.main(arguments)
+                self.assertEqual(error.exception.code, 2)
 
 
 class IncrementalSyncTests(unittest.TestCase):

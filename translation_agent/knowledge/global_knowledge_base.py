@@ -597,7 +597,7 @@ def sync_outputs(outputs_root: Path | str = DEFAULT_OUTPUTS,
             "removed_workspaces": removed, "rebuilt": not incremental}
 
 
-def status(db_path: Path | str = DEFAULT_DB) -> dict[str, Any]:
+def status(db_path: Path | str = DEFAULT_DB, *, quick: bool = False) -> dict[str, Any]:
     path = Path(db_path).expanduser().resolve()
     if not path.is_file():
         raise ValueError(f"Global knowledge base does not exist: {path}")
@@ -611,7 +611,7 @@ def status(db_path: Path | str = DEFAULT_DB) -> dict[str, Any]:
         ]
         kinds = dict(db.execute("SELECT kind, count(*) FROM chunks GROUP BY kind"))
         assets = dict(db.execute("SELECT kind, count(*) FROM assets GROUP BY kind"))
-        integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+        integrity = None if quick else db.execute("PRAGMA integrity_check").fetchone()[0]
     return {"database": str(path), **meta, "schema_version": SCHEMA_VERSION,
             "workspace_count": len(workspaces), "workspaces": workspaces,
             "chunks_by_kind": kinds, "assets_by_kind": assets,
@@ -768,13 +768,11 @@ def search(query: str, *, db_path: Path | str = DEFAULT_DB,
             continue
         by_book[item["workspace"]] += 1
         content = item.pop("content")
-        position = _normalize_search_text(content, mode).casefold().find(
-            normalized_query.casefold()
-        )
+        normalized_content = _normalize_search_text(content, mode).casefold()
+        position = normalized_content.find(normalized_query.casefold())
         if position < 0:
-            searchable = _normalize_search_text(content, mode).casefold()
-            position = next((searchable.find(term.casefold()) for term in terms
-                             if searchable.find(term.casefold()) >= 0), -1)
+            position = next((normalized_content.find(term.casefold()) for term in terms
+                             if normalized_content.find(term.casefold()) >= 0), -1)
         item["excerpt"] = (
             content[max(0, position - 90): position + 230]
             if position >= 0 else f"[标题匹配] {item['title']}"
@@ -881,7 +879,9 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     sync = commands.add_parser("sync", help="Rebuild the local index from all outputs")
     sync.add_argument("--outputs", type=Path, default=DEFAULT_OUTPUTS)
-    commands.add_parser("status", help="Show workspace and content coverage")
+    status_cmd = commands.add_parser("status", help="Show workspace and content coverage")
+    status_cmd.add_argument("--quick", action="store_true",
+                            help="Skip the SQLite integrity check (integrity is null)")
     commands.add_parser("verify", help="Check indexed sources for additions or changes")
     evaluate = commands.add_parser("evaluate", help="Measure retrieval hit rate and quality gate")
     evaluate.add_argument("--cases", type=Path, required=True,
@@ -901,7 +901,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "sync":
             result = sync_outputs(args.outputs, args.db)
         elif args.command == "status":
-            result = status(args.db)
+            result = status(args.db, quick=args.quick)
         elif args.command == "verify":
             result = verify_sources(args.db)
         elif args.command == "evaluate":

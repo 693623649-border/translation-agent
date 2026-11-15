@@ -396,13 +396,18 @@ def _json_text(value: Mapping[str, Any]) -> str:
 def load_knowledge_rows(path: Path | str) -> list[dict[str, Any]]:
     """Load and validate the verifier-owned five-field JSONL corpus."""
 
-    source = Path(path)
+    return _load_knowledge_rows(Path(path))[0]
+
+
+def _load_knowledge_rows(source: Path) -> tuple[list[dict[str, Any]], str]:
+
     if not source.is_file():
         raise RagFormatError(f"Knowledge base does not exist: {source}")
     rows: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     try:
-        lines = source.read_text(encoding="utf-8").splitlines()
+        payload = source.read_bytes()
+        lines = payload.decode("utf-8").splitlines()
     except (OSError, UnicodeError) as exc:
         raise RagFormatError(f"Cannot read knowledge base {source}: {exc}") from exc
     for line_number, line in enumerate(lines, start=1):
@@ -441,7 +446,7 @@ def load_knowledge_rows(path: Path | str) -> list[dict[str, Any]]:
         rows.append({field: raw[field] for field in KNOWLEDGE_FIELDS})
     if not rows:
         raise RagFormatError(f"Knowledge base contains no chunks: {source}")
-    return rows
+    return rows, hashlib.sha256(payload).hexdigest()
 
 
 def _pending_manifest(
@@ -536,14 +541,26 @@ def _load_embedding_index(
     *,
     expected_documents_sha256: str,
     expected_ids: Sequence[str],
+    expected_index_sha256: str | None = None,
 ) -> tuple[RagEmbeddingMetadata, dict[str, tuple[float, ...]]]:
     index_path = vector_index_path_for(knowledge_base_path)
     if not index_path.is_file():
         raise RagFormatError(f"Embedding index does not exist: {index_path}")
+    if expected_index_sha256 is not None:
+        if sha256_file(index_path) != expected_index_sha256:
+            raise RagIndexStaleError(
+                f"Embedding index checksum does not match the RAG manifest: {index_path}"
+            )
     try:
+        payload = index_path.read_bytes()
+        index_sha256 = hashlib.sha256(payload).hexdigest()
+        if expected_index_sha256 is not None and index_sha256 != expected_index_sha256:
+            raise RagIndexStaleError(
+                f"Embedding index checksum does not match the RAG manifest: {index_path}"
+            )
         lines = [
             line
-            for line in index_path.read_text(encoding="utf-8").splitlines()
+            for line in payload.decode("utf-8").splitlines()
             if line.strip()
         ]
     except (OSError, UnicodeError) as exc:
@@ -615,19 +632,32 @@ def _load_embedding_index(
             dimensions=dimensions,
             chunk_count=chunk_count,
             documents_sha256=documents_sha256,
-            index_sha256=sha256_file(index_path),
+            index_sha256=index_sha256,
             index_path=index_path,
         ),
         vectors,
     )
 
 
+@dataclass(frozen=True)
+class _ValidatedRagLoad:
+    rows: list[dict[str, Any]]
+    manifest: dict[str, Any]
+    embedding_metadata: RagEmbeddingMetadata | None
+    vectors: dict[str, tuple[float, ...]]
+
+
 def read_rag_manifest(knowledge_base_path: Path | str) -> dict[str, Any]:
     """Read a manifest and prove it still describes the current corpus/index."""
 
-    source = Path(knowledge_base_path)
-    rows = load_knowledge_rows(source)
-    documents_sha256 = sha256_file(source)
+    return _load_validated_rag(Path(knowledge_base_path)).manifest
+
+
+def _load_validated_rag(source: Path) -> _ValidatedRagLoad:
+
+    rows, documents_sha256 = _load_knowledge_rows(source)
+    metadata: RagEmbeddingMetadata | None = None
+    vectors: dict[str, tuple[float, ...]] = {}
     manifest = _read_manifest_file(source)
     if (
         manifest.get("schema_version") != RAG_SCHEMA_VERSION
@@ -668,19 +698,11 @@ def read_rag_manifest(knowledge_base_path: Path | str) -> dict[str, Any]:
             raise RagFormatError(
                 f"Embedding index checksum is invalid: {manifest_path_for(source)}"
             )
-        index_path = vector_index_path_for(source)
-        if not index_path.is_file():
-            raise RagFormatError(f"Embedding index does not exist: {index_path}")
-        actual_index_sha256 = sha256_file(index_path)
-        if actual_index_sha256 != expected_index_sha256:
-            raise RagIndexStaleError(
-                f"Embedding index checksum does not match the RAG manifest: "
-                f"{index_path}"
-            )
-        metadata, _vectors = _load_embedding_index(
+        metadata, vectors = _load_embedding_index(
             source,
             expected_documents_sha256=documents_sha256,
             expected_ids=[str(row["id"]) for row in rows],
+            expected_index_sha256=expected_index_sha256,
         )
         if (
             embedding.get("provider") != metadata.provider_name
@@ -692,7 +714,7 @@ def read_rag_manifest(knowledge_base_path: Path | str) -> dict[str, Any]:
             raise RagIndexStaleError(
                 f"Embedding manifest and index disagree: {manifest_path_for(source)}"
             )
-    return manifest
+    return _ValidatedRagLoad(rows, manifest, metadata, vectors)
 
 
 def rag_manifest_is_current(knowledge_base_path: Path | str) -> bool:
@@ -1058,8 +1080,8 @@ class RagKnowledgeBase:
     @classmethod
     def open(cls, knowledge_base_path: Path | str) -> RagKnowledgeBase:
         source = Path(knowledge_base_path)
-        rows = load_knowledge_rows(source)
-        manifest = read_rag_manifest(source)
+        loaded = _load_validated_rag(source)
+        rows = loaded.rows
         metadata_sidecar = load_metadata_sidecar(source)
         unknown_metadata_ids = set(metadata_sidecar) - {
             str(row["id"]) for row in rows
@@ -1070,21 +1092,12 @@ class RagKnowledgeBase:
                 "Metadata sidecar contains ids absent from the knowledge base: "
                 f"{preview}"
             )
-        embedding = manifest["retrieval"]["embedding"]
-        metadata: RagEmbeddingMetadata | None = None
-        vectors: dict[str, tuple[float, ...]] = {}
-        if embedding["status"] == "ready":
-            metadata, vectors = _load_embedding_index(
-                source,
-                expected_documents_sha256=sha256_file(source),
-                expected_ids=[str(row["id"]) for row in rows],
-            )
         return cls(
             source,
             rows,
-            manifest=manifest,
-            embedding_metadata=metadata,
-            vectors=vectors,
+            manifest=loaded.manifest,
+            embedding_metadata=loaded.embedding_metadata,
+            vectors=loaded.vectors,
             metadata_sidecar=metadata_sidecar,
         )
 
