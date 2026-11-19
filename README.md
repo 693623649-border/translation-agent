@@ -16,6 +16,8 @@
 
 ## 整体 workflow
 
+[打开交互式管线节点图](docs/pipeline-graph.html)；图上方的「入库提速」列出了各类输入的最短流程、历史耗时和续跑实测。
+
 ```mermaid
 flowchart TB
     A[准备环境与阶段配置] --> B[选择输入模式并预览计划]

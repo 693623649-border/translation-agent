@@ -1,0 +1,957 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>translation-agent · 入库工作流与管线节点图</title>
+<style>
+  :root{
+    --bg:#0b1020;
+    --bg-soft:#121a30;
+    --panel:rgba(19,26,48,.86);
+    --line:rgba(148,163,184,.16);
+    --line-strong:rgba(148,163,184,.34);
+    --txt:#e7ecf7;
+    --txt-dim:#93a1bf;
+    --txt-faint:#5f6d8a;
+    --accent:#5b8cff;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    background:
+      radial-gradient(1100px 620px at 10% -10%, rgba(91,140,255,.15), transparent 62%),
+      radial-gradient(900px 560px at 98% 2%, rgba(192,132,252,.11), transparent 64%),
+      var(--bg);
+    color:var(--txt);
+    -webkit-font-smoothing:antialiased;
+    overflow:hidden;
+  }
+  .app{display:grid;grid-template-columns:280px minmax(0,1fr) 318px;height:100vh}
+
+  /* ============ sidebar ============ */
+  .side{
+    border-right:1px solid var(--line);
+    background:linear-gradient(180deg,rgba(14,20,38,.94),rgba(11,16,32,.94));
+    padding:18px 15px 24px;
+    overflow-y:auto;
+  }
+  .brand{display:flex;align-items:center;gap:9px;margin-bottom:5px}
+  .dot{width:8px;height:8px;border-radius:50%;background:#4ade80;box-shadow:0 0 0 4px rgba(74,222,128,.15);flex:none}
+  .brand h1{font-size:14px;margin:0;font-weight:640;letter-spacing:.2px}
+  .brand small{color:var(--txt-faint);font-size:10.5px;font-weight:400;margin-left:auto;font-variant-numeric:tabular-nums}
+  .lede{font-size:11.2px;line-height:1.66;color:var(--txt-faint);margin:7px 0 18px}
+  .lede b{color:var(--txt-dim);font-weight:560}
+
+  .sec-title{
+    font-size:10px;letter-spacing:.15em;text-transform:uppercase;
+    color:var(--txt-faint);margin:0 0 8px;font-weight:600;
+    display:flex;align-items:center;gap:7px;
+  }
+  .sec-title::after{content:"";flex:1;height:1px;background:var(--line)}
+
+  .scen{display:flex;flex-direction:column;gap:4px;margin-bottom:20px}
+  .scen button{
+    all:unset;cursor:pointer;padding:8px 10px;border-radius:9px;
+    border:1px solid transparent;display:flex;flex-direction:column;gap:2px;
+    transition:background .15s,border-color .15s;
+  }
+  .scen button:hover{background:rgba(91,140,255,.08);border-color:rgba(91,140,255,.2)}
+  .scen button.on{background:rgba(91,140,255,.15);border-color:rgba(91,140,255,.44)}
+  .scen .n{font-size:12.2px;font-weight:550;color:var(--txt);line-height:1.35}
+  .scen .s{font-size:10.2px;color:var(--txt-faint);font-variant-numeric:tabular-nums}
+  .scen button.on .n{color:#c2d3ff}
+
+  .cfg{border:1px solid var(--line);border-radius:11px;padding:10px 11px;background:rgba(148,163,184,.04);margin-bottom:18px}
+  .cfg .row{display:flex;justify-content:space-between;gap:10px;font-size:10.8px;padding:3px 0;align-items:baseline}
+  .cfg .k{color:var(--txt-faint);flex:none}
+  .cfg .v{color:var(--txt);font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:10.2px;text-align:right;word-break:break-all}
+  .cfg .v.hot{color:#8fb2ff}
+
+  .legend{display:flex;flex-direction:column;gap:5px;margin-bottom:18px}
+  .lg{display:flex;align-items:center;gap:8px;font-size:10.8px;color:var(--txt-dim)}
+  .lg i{width:8px;height:8px;border-radius:2.5px;flex:none}
+
+  .dict{display:flex;flex-direction:column;gap:1px}
+  .dict .g{margin-bottom:5px}
+  .dict .gh{font-size:9.6px;margin:5px 0 2px;letter-spacing:.03em}
+  .dict .it{
+    font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:10px;
+    color:var(--txt-faint);padding:2.5px 0;display:flex;gap:6px;align-items:center;cursor:pointer;
+  }
+  .dict .it:hover{color:#c2d3ff}
+  .dict .it .bar{width:2px;height:10px;border-radius:2px;flex:none}
+  .dict .it .cv{margin-left:auto;font-size:8.6px;opacity:.75}
+  .dict .it .cv.cache{color:#4ade80}
+
+  /* ============ stage ============ */
+  .stage{position:relative;overflow:hidden}
+  .topbar{
+    position:absolute;top:0;left:0;right:0;height:54px;z-index:6;
+    display:flex;align-items:center;gap:12px;padding:0 20px;
+    background:linear-gradient(180deg,rgba(11,16,32,.96),rgba(11,16,32,0));
+    pointer-events:none;
+  }
+  .topbar h2{margin:0;font-size:13px;font-weight:600;white-space:nowrap}
+  .topbar .meta{
+    font-size:10.6px;color:var(--txt-faint);
+    font-family:ui-monospace,monospace;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis;
+  }
+  .toggles{margin-left:auto;display:flex;gap:7px;pointer-events:auto;flex:none}
+  .tg{
+    all:unset;cursor:pointer;font-size:10.6px;padding:4.5px 10px;border-radius:99px;
+    border:1px solid var(--line-strong);color:var(--txt-dim);
+    transition:all .15s;white-space:nowrap;
+  }
+  .tg:hover{border-color:rgba(91,140,255,.5);color:var(--txt)}
+  .tg.on{background:rgba(91,140,255,.18);border-color:rgba(91,140,255,.58);color:#c9d8ff}
+  .guide{width:min(650px,calc(100% - 24px));max-height:85vh;padding:0;
+        background:#121a30;color:var(--txt);border:1px solid var(--line-strong);border-radius:12px}
+  .guide::backdrop{background:rgba(5,9,20,.78)}
+  .guide header{position:sticky;top:0;display:flex;align-items:center;gap:12px;
+                padding:13px 20px;background:#121a30;border-bottom:1px solid var(--line)}
+  .guide h2{margin:0;font-size:17px}.guide form{margin:0 0 0 auto}
+  .guide section{margin:16px 20px;font-size:13px;line-height:1.7;color:var(--txt-dim)}
+  .guide h3{font-size:14px;margin:0 0 4px;color:var(--txt)}
+  .guide p,.guide ul{margin:4px 0}.guide ul{padding-left:1.35em}.guide li+li{margin-top:4px}
+  .guide strong{color:var(--txt)}.guide a{color:#a2bde8}
+  .guide code{overflow-wrap:anywhere}
+  .tg:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  svg{display:block;width:100%;height:100%;cursor:grab}
+  svg.drag{cursor:grabbing}
+
+  .node{cursor:pointer}
+  .node .box{
+    fill:#121a30;stroke:rgba(148,163,184,.26);stroke-width:1.1;
+    transition:fill .15s,stroke .15s,stroke-width .15s;
+  }
+  .node:hover .box{stroke-width:1.8}
+  .node.sel .box{stroke-width:2.1}
+  .node .nm{font-size:15px;font-weight:600;fill:var(--txt);pointer-events:none}
+  .node .id{
+    font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+    font-size:10px;fill:#66748f;pointer-events:none;
+  }
+  .node .tag{font-size:9.6px;fill:#7c8aa5;pointer-events:none}
+  .node .bg rect{stroke:none}
+  .node .prov{font-family:ui-monospace,monospace;font-size:9.4px;pointer-events:none}
+
+  .edge{fill:none;stroke-linecap:round;transition:opacity .15s}
+  .elabel{font-family:ui-monospace,monospace;font-size:9.4px;fill:#7b89a4;pointer-events:none}
+  .rank-guide{stroke:rgba(148,163,184,.09);stroke-width:1;stroke-dasharray:2 6}
+
+  /* ============ detail ============ */
+  .detail{
+    border-left:1px solid var(--line);
+    background:linear-gradient(180deg,rgba(14,20,38,.92),rgba(11,16,32,.95));
+    padding:18px 17px;overflow-y:auto;overflow-x:hidden;min-width:0;
+  }
+  .detail *{max-width:100%}
+  .detail .empty{color:var(--txt-faint);font-size:11.2px;line-height:1.72}
+  .detail .empty b{color:var(--txt-dim);font-weight:560}
+  .detail code{font-family:ui-monospace,monospace;font-size:10px;color:var(--txt-dim);background:rgba(148,163,184,.08);padding:1px 4px;border-radius:3px}
+
+  .d-head{margin-bottom:13px}
+  .d-cat{
+    display:inline-flex;align-items:center;gap:6px;font-size:9.6px;
+    padding:3px 9px;border-radius:99px;margin-bottom:9px;font-weight:600;
+  }
+  .d-cat i{width:5.5px;height:5.5px;border-radius:2px}
+  .d-head h3{margin:0 0 4px;font-size:14.5px;font-weight:640;line-height:1.3}
+  .d-id{font-family:ui-monospace,monospace;font-size:10px;color:var(--txt-faint);word-break:break-all}
+  .d-desc{font-size:11.6px;line-height:1.74;color:var(--txt-dim);margin:0 0 16px}
+
+  .kv{display:flex;flex-direction:column;gap:6px;margin-bottom:16px}
+  .kv .r{display:flex;justify-content:space-between;gap:10px;font-size:11px;align-items:baseline}
+  .kv .k{color:var(--txt-faint);flex:none}
+  .kv .v{color:var(--txt);font-family:ui-monospace,monospace;font-size:10.2px;
+         text-align:right;min-width:0;overflow-wrap:anywhere}
+
+  .arts{display:flex;flex-direction:column;gap:5px}
+  .art{display:flex;align-items:center;gap:8px;font-size:10.6px;padding:6px 9px;border-radius:8px;
+       background:rgba(148,163,184,.05);border:1px solid var(--line);
+       min-width:0;overflow:hidden}
+  .art .arrow{color:var(--txt-faint);font-size:10px;flex:none}
+  .art .mono{font-family:ui-monospace,monospace;font-size:9.8px;color:var(--txt-faint);
+             min-width:0;overflow-wrap:anywhere}
+  .art.out{border-color:rgba(74,222,128,.24);background:rgba(74,222,128,.06)}
+  .art.out .mono{color:#9fe4b5}
+  .art.in .mono{color:#a2bde8}
+
+  .hint{
+    position:absolute;left:20px;bottom:14px;font-size:10px;color:#4e5b75;
+    display:flex;gap:13px;z-index:5;pointer-events:none;
+  }
+  .hint kbd{
+    font-family:ui-monospace,monospace;font-size:9.2px;
+    border:1px solid var(--line-strong);border-bottom-width:2px;
+    border-radius:3px;padding:0 4px;color:#7c8aa5;margin-right:3px;
+  }
+  @media (max-width:1240px){
+    .app{grid-template-columns:250px minmax(0,1fr) 280px}
+    .detail{padding:16px 14px}
+  }
+  @media (max-width:1020px){
+    .app{grid-template-columns:minmax(0,1fr) 300px}
+    .side{display:none}
+  }
+  @media (max-width:760px){
+    .app{grid-template-columns:minmax(0,1fr);grid-template-rows:1fr auto}
+    .detail{display:none}
+    .topbar{height:auto;flex-wrap:wrap;gap:5px;padding:8px 12px}
+    .topbar .meta{display:none}
+    .toggles{gap:5px}
+    .tg{padding:4px 8px;font-size:10px}
+  }
+  ::-webkit-scrollbar{width:7px;height:7px}
+  ::-webkit-scrollbar-thumb{background:rgba(148,163,184,.18);border-radius:9px}
+  ::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,.3)}
+  ::-webkit-scrollbar-track{background:transparent}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <aside class="side">
+    <div class="brand">
+      <div class="dot"></div>
+      <h1>管线节点图</h1>
+      <small id="nodeCount">—</small>
+    </div>
+    <p class="lede"><code style="font-family:ui-monospace,monospace;font-size:10px">pipeline_graph/book.py</code> 按 <b>source_mode + phase + recipe</b> 现场装配 DAG。节点之间只靠<b>产物</b>连线，缓存按产物指纹判定。</p>
+
+    <p class="sec-title">运行场景</p>
+    <div class="scen" id="scen"></div>
+
+    <p class="sec-title">pipeline.toml 默认配置</p>
+    <div class="cfg">
+      <div class="row"><span class="k">OCR</span><span class="v">paddleocr_local</span></div>
+      <div class="row"><span class="k">翻译</span><span class="v hot">grok_magpie</span></div>
+      <div class="row"><span class="k">校勘</span><span class="v hot">grok_magpie</span></div>
+      <div class="row"><span class="k">翻译与校勘模型</span><span class="v">grok-4.7@500k</span></div>
+      <div class="row"><span class="k">推理强度</span><span class="v">low</span></div>
+      <div class="row"><span class="k">magpie</span><span class="v">127.0.0.1:3425</span></div>
+      <div class="row"><span class="k">语义抽检</span><span class="v">off</span></div>
+    </div>
+    <p class="lede">按项目入库规则翻译正文时显式选 <b>local_llm</b>。中文正文跳过翻译；扫描识别用本地 PP-OCRv6。</p>
+
+    <p class="sec-title">阶段着色</p>
+    <div class="legend" id="legend"></div>
+
+    <p class="sec-title">节点字典 · 21</p>
+    <div class="dict" id="dict"></div>
+  </aside>
+
+  <main class="stage">
+    <div class="topbar">
+      <h2 id="scenTitle">—</h2>
+      <span class="meta" id="scenMeta"></span>
+      <div class="toggles">
+        <button type="button" class="tg" id="openGuide" aria-haspopup="dialog" aria-controls="ingestGuide">入库提速</button>
+        <button class="tg" id="tgCtrl">argv 控制边</button>
+        <button class="tg" id="tgArt">全部产物标签</button>
+        <button class="tg" id="tgReset">复位</button>
+      </div>
+    </div>
+    <svg id="svg"></svg>
+    <div class="hint">
+      <span><kbd>滚轮</kbd>缩放</span>
+      <span><kbd>拖动</kbd>平移</span>
+      <span><kbd>点击</kbd>锁定</span>
+      <span><kbd>Esc</kbd>取消</span>
+    </div>
+  </main>
+
+  <aside class="detail" id="detail"></aside>
+</div>
+
+<dialog class="guide" id="ingestGuide" aria-labelledby="guideTitle">
+  <header><h2 id="guideTitle">单书入库：哪些步骤可以省</h2>
+    <form method="dialog"><button class="tg" autofocus>返回节点图</button></form>
+  </header>
+  <section>
+    <h3>先按输入选流程</h3>
+    <ul>
+      <li><strong>中文文字层 PDF：</strong>确认 <code>text-pdf</code> 后从 <code>kb_ingest_source</code> 提取正文，核对中文和 Word 逐字保真，再注册单书。无需 OCR 或翻译。</li>
+      <li><strong>中文横排扫描 PDF：</strong>确认 <code>scanned-pdf</code> 后用 <code>zh_pdf_*</code> 按指定页做本地 OCR，再重建、出版、核对 Word 文字与实际版面。不做全书翻译或模型校勘。</li>
+      <li><strong>外文书：</strong>文字层 PDF 和 EPUB 直接提取，扫描件才做 OCR，竖排日文走 <code>jp_vertical_*</code>。正文入库按项目规则选 <code>local_llm</code>。</li>
+    </ul>
+    <p>交付单书时，验收后注册该书并检查向量可用；正式检索用 hybrid，不需要等待全库同步。</p>
+  </section>
+  <section>
+    <h3>实书耗时：先查哪一步</h3>
+    <p>《不能承受之重》362 页：三次运行合计 745 秒，翻译占 <strong>67.4%</strong>。最后一次仍未通过发布验收。《去政治化的政治》544 页：已计时阶段合计 660 秒，历史 PP-OCRv5 作业占 <strong>52.9%</strong>，一次发布失败占 <strong>38.8%</strong>。两组都是历史执行记录，不是当前版本整书交付的速度。</p>
+  </section>
+  <section>
+    <h3>已验证：失败后少做哪些事</h3>
+    <ul>
+      <li><strong>翻译：</strong>合成 4 页书译完，再只跑第 3 页，模型请求从 1 次降到 0 次；改动第 2 页后再跑，只重译第 3 页。</li>
+      <li><strong>扫描：</strong>合成 5 页书只重试第 2、5 页，两张已校验的页图无需再渲染，这两页仍重新识别。中文扫描重建中，两页共享的 OCR 作业清单从读取 16 次降至 3 次。</li>
+      <li><strong>注册：</strong>160 块合成语料重复注册，完整解析向量从 5 次降至 2 次；7 次运行的中位数由 310 降至 161 毫秒，最终产物一致。</li>
+    </ul>
+    <p>这些对照测的是续跑。要查看某次页级翻译实际请求了哪些页、哪些失败，读工作区的 <code>audit/performance/translation-runs.jsonl</code>。</p>
+  </section>
+  <section>
+    <h3>下一步：尚未实施</h3>
+    <p>外文书优先保存页内已译成功的分块；中文扫描书先拆开 Word 生成和逐字校验的耗时；首次 OCR 先量模型启动与识别各花多久，再决定是否合并短批次。</p>
+    <p><a href="../docs/ingest-throughput.md">完整方案、取数口径与验收方法</a></p>
+  </section>
+</dialog>
+
+<script>
+/* ============================================================
+   catalog
+   ============================================================ */
+const CAT = {
+  input:     {cn:"输入源",   color:"#7c8aa5"},
+  extract:   {cn:"页面抽取", color:"#38bdf8"},
+  model:     {cn:"模型处理", color:"#c084fc"},
+  structure: {cn:"目录解构", color:"#2dd4bf"},
+  compose:   {cn:"章节装配", color:"#fbbf24"},
+  publish:   {cn:"产物发布", color:"#4ade80"},
+  verify:    {cn:"质量门禁", color:"#fb7185"}
+};
+
+const NODES = {
+  "core.source.inspect": {label:"源校验", cat:"input", v:"1", cache:true, validator:true, fp:"自定义",
+    desc:"校验并指纹化源 PDF：记录 sha256、页数、适配器。若同一输出目录被换到另一份 PDF 的字节上，直接拒绝。"},
+  "core.pages.import": {label:"页导入", cat:"extract", v:"1", cache:true, validator:true, fp:"默认",
+    desc:"一次性导入旧版页检查点。与显式 PDF 配对时，先校验源绑定，才允许改动页检查点。"},
+  "core.pages.load": {label:"页加载", cat:"extract", v:"1", cache:false, validator:false, fp:"默认",
+    desc:"加载磁盘上已有的页 JSON 检查点，不碰任何模型，所以不进图缓存。"},
+  "core.pages.ocr": {label:"OCR", cat:"extract", v:"2", cache:false, validator:false, fp:"默认",
+    desc:"用本地 PP-OCRv6 识别指定页。跨作业重试时，源 PDF、渲染配置与 JPEG 内容摘要均匹配才复用页图；强制识别仍会运行 OCR。"},
+  "core.pages.text_extract": {label:"文本层抽取", cat:"extract", v:"1", cache:false, validator:false, fp:"自定义",
+    desc:"把 PDF 内嵌文本层完整抽成页检查点，完全不走 OCR。始终进入确定性导入器逐页比对，内容相同的页保留已有译文叠加层。"},
+  "core.pages.proofread": {label:"OCR 校勘", cat:"model", v:"1", cache:false, validator:false, fp:"默认",
+    desc:"对 OCR 结果叠加可选的非破坏性校勘层，原始 OCR 文本保持原样。只有 recipe 或 include_proofread 显式开启才进图。"},
+  "core.pages.translate": {label:"翻译", cat:"model", v:"1", cache:false, validator:false, fp:"自定义",
+    desc:"只翻译指定的非中文页。页级缓存按模型、译向和原书邻页上下文校验：缩小重试范围不会单独触发重译，改动邻页则可能使目标页的旧译文失效。"},
+  "core.toc.load": {label:"目录加载", cat:"structure", v:"1", cache:false, validator:false, fp:"默认",
+    desc:"加载已有的映射目录文件，不重新解析，因此不进缓存。"},
+  "core.toc.resolve": {label:"目录解析", cat:"structure", v:"1", cache:true, validator:true, fp:"自定义",
+    desc:"用人工 JSON 或选定的 LLM 把目录条目解析并映射到真实页码。整条链里唯一需要读目录页版面的一步。"},
+  "core.toc.from_outline": {label:"大纲目录", cat:"structure", v:"1", cache:true, validator:true, fp:"默认",
+    desc:"直接读 PDF 书签大纲构建映射目录，零 LLM 调用。recipe 启用它时顶替 core.toc.resolve。"},
+  "core.chapters.load": {label:"章节加载", cat:"compose", v:"1", cache:false, validator:false, fp:"默认",
+    desc:"加载已有的章节清单与 Markdown 目录，用于 epub / docx 单格式重发。"},
+  "core.chapters.compile": {label:"章节编译", cat:"compose", v:"3", cache:true, validator:true, fp:"自定义",
+    desc:"把页文本与映射目录编译成章节 Markdown。指纹取的是审阅态页文本与目录，避免翻译阶段的并发写入误判失效。"},
+  "core.reconstruct.semantic": {label:"语义重建", cat:"compose", v:"2", cache:true, validator:true, fp:"默认",
+    desc:"校验一对一 Markdown 脚注，并在出版清理前强制语义重建审计。审计不过会阻断后续节点，而不是降级出版。"},
+  "core.publication.sanitize": {label:"出版清理", cat:"compose", v:"3", cache:true, validator:true, fp:"自定义",
+    desc:"应用幂等的面向读者清理：达到 150 个规范化字符的长脚注被判为 apparatus，连同引用一起裁掉。"},
+  "core.publish.knowledge_base": {label:"知识库", cat:"publish", v:"2", cache:true, validator:true, fp:"自定义",
+    desc:"从最终章节发布知识库 JSONL 与检索元数据。验收后再做单书注册；已有向量通过正文、模型和索引校验即可复用。正式 hybrid 检索要求有效向量。"},
+  "core.publish.epub": {label:"EPUB", cat:"publish", v:"2", cache:true, validator:true, fp:"自定义",
+    desc:"从读者版章节 Markdown 构建 EPUB。"},
+  "core.publish.docx": {label:"Word", cat:"publish", v:"3", cache:true, validator:true, fp:"自定义",
+    desc:"从读者版章节 Markdown 构建 Word。"},
+  "core.publish.reference_pdf": {label:"参考 PDF", cat:"publish", v:"1", cache:true, validator:true, fp:"自定义",
+    desc:"把源 PDF 重存一份带目录书签的副本，供对照译文查证。不读译文，只读 source + toc，所以直接从源校验和目录解析插进出版层。默认关闭，需要 --bookmarked-pdf 或 recipe 显式启用。"},
+  "core.publication.verify": {label:"出版校验", cat:"verify", v:"1", cache:false, validator:false, fp:"默认",
+    desc:"确定性的完整出版质量门，产出 audit/release-report.json。校验器必须报告每一个缺失或畸形的产物，所以它不缓存。"},
+  "core.publication.verify.word": {label:"Word 校验", cat:"verify", v:"1", cache:false, validator:false, fp:"默认",
+    desc:"确定性的 Word 出版质量门，产出 audit/word-release-report.json。和完整校验二选一，不能同时挂。"},
+  "core.pipeline.status": {label:"状态", cat:"verify", v:"1", cache:false, validator:false, fp:"默认",
+    desc:"读取检查点与产物状态，不执行任何模型调用。"}
+};
+
+const ART = {
+  "source.pdf":"源指纹",
+  "pages.import.complete":"导入标记",
+  "pages.raw":"原始页文本",
+  "pages.proofread":"校勘页",
+  "pages.translated":"译文页",
+  "toc.mapped":"映射目录",
+  "chapters.markdown":"章节草稿",
+  "chapters.semantic":"语义章节",
+  "chapters.reader":"读者版",
+  "publication.knowledge_base":"知识库",
+  "publication.epub":"EPUB",
+  "publication.docx":"Word",
+  "publication.reference_pdf":"参考PDF",
+  "publication.report":"出版报告",
+  "publication.word_report":"Word报告",
+  "pipeline.status":"状态"
+};
+
+const PROVIDES = {
+  "core.source.inspect":["source.pdf"],
+  "core.pages.import":["pages.import.complete"],
+  "core.pages.load":["pages.raw"],
+  "core.pages.ocr":["pages.raw"],
+  "core.pages.text_extract":["pages.raw"],
+  "core.pages.proofread":["pages.proofread"],
+  "core.pages.translate":["pages.translated"],
+  "core.toc.load":["toc.mapped"],
+  "core.toc.resolve":["toc.mapped"],
+  "core.toc.from_outline":["toc.mapped"],
+  "core.chapters.load":["chapters.markdown"],
+  "core.chapters.compile":["chapters.markdown"],
+  "core.reconstruct.semantic":["chapters.semantic"],
+  "core.publication.sanitize":["chapters.reader"],
+  "core.publish.knowledge_base":["publication.knowledge_base"],
+  "core.publish.epub":["publication.epub"],
+  "core.publish.docx":["publication.docx"],
+  "core.publish.reference_pdf":["publication.reference_pdf"],
+  "core.publication.verify":["publication.report"],
+  "core.publication.verify.word":["publication.word_report"],
+  "core.pipeline.status":["pipeline.status"]
+};
+
+const REQ = {
+  "core.source.inspect":[],
+  "core.pages.import":["source.pdf"],
+  "core.pages.load":[],
+  "core.pages.ocr":["source.pdf"],
+  "core.pages.text_extract":["source.pdf"],
+  "core.pages.proofread":["pages.raw"],
+  "core.pages.translate":["pages.raw"],
+  "core.toc.load":[],
+  "core.toc.resolve":["source.pdf","pages.translated"],
+  "core.toc.from_outline":["source.pdf"],
+  "core.chapters.load":[],
+  "core.chapters.compile":["source.pdf","pages.translated","toc.mapped"],
+  "core.reconstruct.semantic":["chapters.markdown"],
+  "core.publication.sanitize":["chapters.semantic"],
+  "core.publish.knowledge_base":["source.pdf","chapters.reader"],
+  "core.publish.epub":["chapters.reader"],
+  "core.publish.docx":["chapters.reader"],
+  "core.publish.reference_pdf":["source.pdf","toc.mapped"],
+  "core.publication.verify":["source.pdf","pages.translated","toc.mapped","chapters.semantic","chapters.reader","publication.knowledge_base","publication.epub","publication.docx"],
+  "core.publication.verify.word":["source.pdf","pages.translated","toc.mapped","chapters.semantic","chapters.reader","publication.docx"],
+  "core.pipeline.status":[]
+};
+
+/* ============================================================
+   scenarios — topology measured from `document_pipeline plan`
+   ============================================================ */
+const SCEN = [
+  { id:"scanned-full", title:"扫描版 → 完整出版", sub:"scanned-pdf · phase=all", mode:"scanned-pdf", phase:"all",
+    target:"publication.report",
+    nodes:["core.source.inspect","core.pages.ocr","core.pages.translate","core.toc.resolve","core.chapters.compile","core.reconstruct.semantic","core.publication.sanitize","core.publish.knowledge_base","core.publish.epub","core.publish.docx","core.publication.verify"] },
+
+  { id:"text-full", title:"纯文本 PDF → 完整出版", sub:"text-pdf · phase=all", mode:"text-pdf", phase:"all",
+    target:"publication.report",
+    note:"recipes/text-pdf-full-publication",
+    nodes:["core.source.inspect","core.pages.text_extract","core.pages.translate","core.toc.resolve","core.chapters.compile","core.reconstruct.semantic","core.publication.sanitize","core.publish.knowledge_base","core.publish.epub","core.publish.docx","core.publication.verify"] },
+
+  { id:"word-report", title:"中文 PDF → 仅 Word 报告", sub:"recipe · chinese-pdf-word", mode:"scanned-pdf", phase:"all",
+    target:"publication.word_report",
+    note:"关掉知识库/EPUB/参考PDF",
+    nodes:["core.source.inspect","core.pages.ocr","core.pages.translate","core.toc.resolve","core.chapters.compile","core.reconstruct.semantic","core.publication.sanitize","core.publish.docx","core.publication.verify.word"] },
+
+  { id:"outline", title:"书签大纲 → 仅 Word 报告", sub:"recipe · outline-word", mode:"scanned-pdf", phase:"all",
+    target:"publication.word_report",
+    note:"from_outline 顶替 resolve",
+    nodes:["core.source.inspect","core.pages.ocr","core.pages.translate","core.toc.from_outline","core.chapters.compile","core.reconstruct.semantic","core.publication.sanitize","core.publish.docx","core.publication.verify.word"] },
+
+  { id:"p-ocr", title:"阶段 · OCR", sub:"phase=ocr", mode:"scanned-pdf", phase:"ocr", target:"pages.raw",
+    nodes:["core.source.inspect","core.pages.ocr"] },
+
+  { id:"p-proof", title:"阶段 · 校勘", sub:"phase=proofread", mode:"scanned-pdf", phase:"proofread", target:"pages.proofread",
+    nodes:["core.pages.load","core.pages.proofread"] },
+
+  { id:"p-trans", title:"阶段 · 翻译", sub:"phase=translate", mode:"scanned-pdf", phase:"translate", target:"pages.translated",
+    nodes:["core.pages.load","core.pages.translate"] },
+
+  { id:"p-toc", title:"阶段 · 目录", sub:"phase=toc", mode:"scanned-pdf", phase:"toc", target:"toc.mapped",
+    note:"读 pages.raw，不读译文",
+    nodes:["core.source.inspect","core.pages.load","core.toc.resolve"],
+    reqOverride:{"core.toc.resolve":["source.pdf","pages.raw"]} },
+
+  { id:"p-compile", title:"阶段 · 编译", sub:"phase=compile", mode:"scanned-pdf", phase:"compile", target:"publication.report",
+    note:"目录改读已有文件",
+    nodes:["core.source.inspect","core.pages.load","core.pages.translate","core.toc.load","core.chapters.compile","core.reconstruct.semantic","core.publication.sanitize","core.publish.knowledge_base","core.publish.epub","core.publish.docx","core.publication.verify"] },
+
+  { id:"p-verify", title:"阶段 · 校验", sub:"phase=verify", mode:"scanned-pdf", phase:"verify", target:"publication.report",
+    note:"不声明出版产物为依赖",
+    nodes:["core.source.inspect","core.publication.verify"] },
+
+  { id:"p-epub", title:"阶段 · 仅 EPUB", sub:"phase=epub", mode:"scanned-pdf", phase:"epub", target:"publication.epub",
+    nodes:["core.chapters.load","core.reconstruct.semantic","core.publication.sanitize","core.publish.epub"] },
+
+  { id:"p-docx", title:"阶段 · 仅 Word", sub:"phase=docx", mode:"scanned-pdf", phase:"docx", target:"publication.docx",
+    nodes:["core.chapters.load","core.reconstruct.semantic","core.publication.sanitize","core.publish.docx"] },
+
+  { id:"p-status", title:"阶段 · 状态", sub:"phase=status", mode:"scanned-pdf", phase:"status", target:"pipeline.status",
+    nodes:["core.pipeline.status"] }
+];
+
+/* ============================================================
+   graph build
+   ============================================================ */
+const NW = 202, NH = 62, GAPY = 30, GAPX = 26;
+const PAD_L = 64, PAD_R = 58, PAD_T = 46, PAD_B = 26;
+
+function buildGraph(scen){
+  const reqs = {};
+  scen.nodes.forEach(n => {
+    reqs[n] = (scen.reqOverride && scen.reqOverride[n]) ? scen.reqOverride[n].slice() : (REQ[n] || []).slice();
+  });
+  const provider = {};
+  scen.nodes.forEach(n => (PROVIDES[n]||[]).forEach(a => { provider[a] = n; }));
+
+  const edges = [];
+  scen.nodes.forEach(n => {
+    const seen = new Set();
+    reqs[n].forEach(a => {
+      const src = provider[a];
+      if (src && src !== n && !seen.has(src)) { seen.add(src); edges.push({from:src, to:n, art:a}); }
+    });
+  });
+  return { nodes:scen.nodes.slice(), reqs, edges };
+}
+
+/* layered (top→bottom) placement */
+function computeLayout(g){
+  const parents = {}, children = {};
+  g.nodes.forEach(n => { parents[n]=[]; children[n]=[]; });
+  g.edges.forEach(e => { parents[e.to].push(e.from); children[e.from].push(e.to); });
+
+  const depth = {};
+  const visit = (n, stack) => {
+    if (depth[n] !== undefined) return depth[n];
+    if (stack.has(n)) return 0;
+    stack.add(n);
+    let d = 0;
+    parents[n].forEach(p => { d = Math.max(d, visit(p, stack) + 1); });
+    stack.delete(n);
+    depth[n] = d;
+    return d;
+  };
+  g.nodes.forEach(n => visit(n, new Set()));
+
+  const ranks = [];
+  g.nodes.forEach(n => { (ranks[depth[n]] = ranks[depth[n]] || []).push(n); });
+  for (let i=0;i<ranks.length;i++) ranks[i] = ranks[i] || [];
+
+  // barycenter ordering using parents (2 passes down, 2 up)
+  const idx = {};
+  ranks.forEach(r => r.forEach((n,i) => idx[n]=i));
+  for (let pass=0; pass<5; pass++){
+    const down = pass % 2 === 0;
+    const order = down ? ranks.map((_,i)=>i) : ranks.map((_,i)=>i).reverse();
+    order.forEach(ri => {
+      const r = ranks[ri];
+      if (r.length < 2) return;
+      const keyed = r.map(n => {
+        const refs = down ? parents[n].filter(p=>idx[p]!==undefined && depth[p]===ri-1)
+                          : children[n].filter(c=>idx[c]!==undefined && depth[c]===ri+1);
+        return { n, k: refs.length ? refs.reduce((s,x)=>s+idx[x],0)/refs.length : idx[n] };
+      });
+      keyed.sort((a,b)=>a.k-b.k);
+      keyed.forEach((it,i)=>{ r[i]=it.n; idx[it.n]=i; });
+    });
+  }
+
+  const maxRowW = Math.max(...ranks.map(r => r.length ? r.length*NW + (r.length-1)*GAPX : 0), NW);
+  const pos = {};
+  ranks.forEach((r, ri) => {
+    if (!r.length) return;
+    const rowW = r.length*NW + (r.length-1)*GAPX;
+    const startX = PAD_L + (maxRowW - rowW)/2;
+    r.forEach((n,i) => { pos[n] = { x: startX + i*(NW+GAPX), y: PAD_T + ri*(NH+GAPY) }; });
+  });
+
+  const height = PAD_T + ranks.length*NH + Math.max(0, ranks.length-1)*GAPY + PAD_B;
+  const width = PAD_L + maxRowW + PAD_R;
+  return { pos, ranks, width, height, depth, maxRowW };
+}
+
+/* ============================================================
+   render
+   ============================================================ */
+const svg = document.getElementById("svg");
+const detail = document.getElementById("detail");
+const NS = "http://www.w3.org/2000/svg";
+const PAD = { l:PAD_L, r:PAD_R, t:PAD_T, b:PAD_B };
+
+let state = { scen:SCEN[0], g:null, lay:null, sel:null, hover:null,
+              showCtrl:false, showArt:false, view:{dx:0,dy:0,k:1} };
+let NM = null;
+
+const el = (tag, attrs, parent) => {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+};
+
+function neighborMap(g){
+  const up = {}, down = {};
+  g.nodes.forEach(n => { up[n]=new Set(); down[n]=new Set(); });
+  g.edges.forEach(e => { up[e.to].add(e.from); down[e.from].add(e.to); });
+  const close = (start, map) => {
+    const seen = new Set([start]); const stack=[start];
+    while(stack.length){
+      const cur = stack.pop();
+      map[cur].forEach(nx => { if(!seen.has(nx)){ seen.add(nx); stack.push(nx); } });
+    }
+    return seen;
+  };
+  return {
+    up, down,
+    closure:(n) => { const a = close(n, up), b = close(n, down); const s = new Set(); a.forEach(x=>s.add(x)); b.forEach(x=>s.add(x)); s.add(n); return s; }
+  };
+}
+
+
+
+function render(){
+  const scen = state.scen;
+  const g = buildGraph(scen);
+  const lay = computeLayout(g);
+  state.g = g; state.lay = lay;
+  NM = neighborMap(g);
+
+  document.getElementById("scenTitle").textContent = scen.title;
+  document.getElementById("scenMeta").textContent =
+    `${scen.mode} · phase=${scen.phase}` + (scen.note ? " · " + scen.note : "");
+  document.getElementById("nodeCount").textContent = g.nodes.length + " nodes";
+
+  svg.innerHTML = "";
+  svg.setAttribute("viewBox", `0 0 ${lay.width} ${lay.height}`);
+
+  const root = el("g", {id:"root"}, svg);
+
+  /* rank guides: a faint dotted rule through each depth level */
+  lay.ranks.forEach((r, ri) => {
+    if (!r.length) return;
+    const y = PAD.t + ri*(NH+GAPY) + NH/2;
+    el("line", {x1:PAD.l-14, y1:y, x2:lay.width-PAD.r+8, y2:y, class:"rank-guide"}, root);
+  });
+
+  const edgeLayer = el("g", {}, root);
+  const labelLayer = el("g", {}, root);
+  const nodeLayer = el("g", {}, root);
+
+  /* ports: spread multi-edge attachments */
+  const outSlots = {}, inSlots = {};
+  g.edges.forEach(e => { (outSlots[e.from]=outSlots[e.from]||[]).push(e); (inSlots[e.to]=inSlots[e.to]||[]).push(e); });
+  const slotX = (list, e) => {
+    const i = list.indexOf(e), n = list.length;
+    if (n <= 1) return 0;
+    const spread = Math.min(NW - 56, n * 30);
+    return (i - (n-1)/2) * (spread / Math.max(1,n-1));
+  };
+
+  const spans = g.edges.map(e => (lay.depth[e.to] || 0) - (lay.depth[e.from] || 0));
+  const longSeq = {};
+
+  g.edges.forEach((e, ei) => {
+    const a = lay.pos[e.from], b = lay.pos[e.to];
+    if (!a || !b) return;
+    const span = spans[ei];
+    const col = CAT[NODES[e.from].cat].color;
+
+    const oOff = slotX(outSlots[e.from], e);
+    const iOff = slotX(inSlots[e.to], e);
+
+    let d, lx, ly;
+    const x1 = a.x + NW/2 + oOff*0.6, y1 = a.y + NH;
+    const x2 = b.x + NW/2 + iOff*0.6, y2 = b.y;
+    const dy = Math.max(20, (y2-y1)*0.5);
+
+    if (span <= 1){
+      d = `M${x1},${y1} C${x1},${y1+dy} ${x2},${y2-dy} ${x2},${y2}`;
+      lx = (x1+x2)/2; ly = (y1+y2)/2;
+    } else {
+      // long dependency: soft S-bow that leans outside the grid on the nearer side
+      const seq = (longSeq[e.from] = (longSeq[e.from] || 0) + 1);
+      const mid = (x1 + x2) / 2;
+      const side = mid < lay.width / 2 ? -1 : 1;
+      const bow = side * (36 + ((seq-1) % 3) * 20) * Math.min(span, 3) / 2;
+      d = `M${x1},${y1} C${x1+bow},${y1+dy*1.4} ${x2+bow},${y2-dy*1.4} ${x2},${y2}`;
+      lx = mid + bow*0.62; ly = (y1+y2)/2;
+    }
+
+    const path = el("path", {
+      d, class:"edge", stroke:col, "stroke-width":1.35,
+      "stroke-opacity": span>1 ? .3 : .45,
+      "data-from":e.from, "data-to":e.to
+    }, edgeLayer);
+    path.dataset.span = span;
+
+    const t = el("text", {
+      x: lx, y: ly - 5, class:"elabel", "text-anchor":"middle",
+      "data-from": e.from, "data-to": e.to, "data-span": span
+    }, labelLayer);
+    t.textContent = ART[e.art] || e.art;
+    t.style.opacity = 0;
+  });
+
+  /* argv control edges */
+  if (state.showCtrl){
+    const ys = g.nodes.map(n => lay.pos[n].y + NH/2);
+    const ay = ys.reduce((s,v)=>s+v,0)/ys.length;
+    const ax = 26, aw = 60;
+    g.nodes.forEach(n => {
+      const b = lay.pos[n];
+      const x2 = b.x, y2 = b.y + NH/2;
+      el("path", {
+        d:`M${ax+aw},${ay} C${ax+aw+40},${ay} ${x2-40},${y2} ${x2},${y2}`,
+        class:"edge", stroke:"#5b8cff", "stroke-width":1, "stroke-dasharray":"3 4","stroke-opacity":.2
+      }, edgeLayer);
+    });
+    el("rect", {x:ax, y:ay-19, width:aw, height:38, rx:8,
+      fill:"rgba(91,140,255,.08)", stroke:"rgba(91,140,255,.4)", "stroke-dasharray":"3 3"}, edgeLayer);
+    el("text", {x:ax+aw/2, y:ay-2, "text-anchor":"middle", fill:"#8fb2ff",
+      "font-size":9.6, "font-family":"ui-monospace,monospace"}, edgeLayer).textContent = "pipeline";
+    el("text", {x:ax+aw/2, y:ay+11, "text-anchor":"middle", fill:"#5f7bb5",
+      "font-size":9.6, "font-family":"ui-monospace,monospace"}, edgeLayer).textContent = ".argv";
+  }
+
+  /* nodes */
+  g.nodes.forEach(n => {
+    const meta = NODES[n];
+    const c = CAT[meta.cat].color;
+    const p = lay.pos[n];
+    const grp = el("g", {class:"node", "data-n":n, transform:`translate(${p.x},${p.y})`}, nodeLayer);
+
+    el("rect", {class:"box", x:0, y:0, width:NW, height:NH, rx:10}, grp);
+    el("rect", {x:0, y:8, width:3.2, height:NH-16, rx:1.6, fill:c, "fill-opacity":.9}, grp);
+
+    el("text", {class:"nm", x:13, y:23}, grp).textContent = meta.label;
+    el("text", {class:"id", x:13, y:37}, grp).textContent = n;
+
+    const vt = el("text", {class:"tag", x:13, y:51}, grp);
+    vt.textContent = "v" + meta.v;
+    const ct = el("text", {class:"tag", x:31, y:51}, grp);
+    ct.textContent = meta.cache ? "· 缓存" : "· 直通";
+    ct.setAttribute("fill", meta.cache ? "#4ec98a" : "#5f6d8a");
+
+    const prov = (PROVIDES[n]||[])[0] || "";
+    if (prov){
+      const bw = Math.min(NW-76, 18 + prov.length*4.4);
+      const bx = NW - bw - 8;
+      el("rect", {class:"bg", x:bx, y:NH-21, width:bw, height:13, rx:4.2, fill:c, "fill-opacity":.12}, grp);
+      const bt = el("text", {class:"prov", x:bx+bw/2, y:NH-11.4, "text-anchor":"middle",
+        fill:c, "fill-opacity":.9}, grp);
+      bt.textContent = prov;
+    }
+
+    if ((PROVIDES[n]||[]).includes(scen.target)){
+      el("circle", {cx:NW-7.5, cy:7.5, r:3.2, fill:"#fbbf24"}, grp);
+      el("circle", {cx:NW-7.5, cy:7.5, r:6, fill:"none", stroke:"#fbbf24", "stroke-opacity":.35, "stroke-width":1}, grp);
+    }
+
+    grp.addEventListener("mouseenter", () => { state.hover = n; updateHighlight(); });
+    grp.addEventListener("mouseleave", () => { state.hover = null; updateHighlight(); });
+    grp.addEventListener("click", ev => { ev.stopPropagation(); select(n); });
+  });
+
+  applyView();
+  updateHighlight();
+}
+
+function applyView(){
+  if (!state.lay) return;
+  const r = svg.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  const raw = Math.min((r.width - 8) / state.lay.width, (r.height - 8) / state.lay.height);
+  const fit = Math.min(raw, 1.16);
+  const k = fit * state.view.k;
+  const vw = r.width / k, vh = r.height / k;
+  const vx = state.lay.width/2 - vw/2 + state.view.dx;
+  const vy = state.lay.height/2 - vh/2 + state.view.dy;
+  svg.setAttribute("viewBox", `${vx} ${vy} ${vw} ${vh}`);
+}
+
+function updateHighlight(){
+  const focus = state.sel || state.hover;
+  const nodes = svg.querySelectorAll(".node");
+  const paths = svg.querySelectorAll(".edge");
+  const labels = svg.querySelectorAll(".elabel");
+
+  if (!focus || !NM){
+    nodes.forEach(e => { e.style.opacity = ""; e.classList.remove("sel"); });
+    paths.forEach(p => { p.style.opacity = ""; p.setAttribute("stroke-width", 1.35); });
+    // labels stay dark unless the user explicitly switched "show all" on
+    labels.forEach(t => { t.style.opacity = state.showArt ? .72 : 0; });
+    if (state.sel) nodes.forEach(e => e.classList.toggle("sel", e.getAttribute("data-n") === state.sel));
+    return;
+  }
+
+  const keep = NM.closure(focus);
+  nodes.forEach(e => {
+    e.style.opacity = keep.has(e.getAttribute("data-n")) ? 1 : .18;
+    e.classList.toggle("sel", e.getAttribute("data-n") === state.sel);
+  });
+  paths.forEach(p => {
+    const on = keep.has(p.getAttribute("data-from")) && keep.has(p.getAttribute("data-to"));
+    p.style.opacity = on ? .95 : .05;
+    p.setAttribute("stroke-width", on ? 2 : 1.35);
+  });
+  // labels: edges touching the focused node, plus everything if "show all" is on
+  labels.forEach(t => {
+    const touching = (t.getAttribute("data-from") === focus || t.getAttribute("data-to") === focus);
+    if (touching) t.style.opacity = 1;
+    else t.style.opacity = state.showArt ? .28 : 0;
+  });
+}
+
+function select(n){
+  state.sel = n;
+  updateHighlight();
+  if (!n){ resetDetail(); return; }
+
+  const meta = NODES[n];
+  const c = CAT[meta.cat].color;
+  const reqs = (state.g.reqs[n] || []);
+  const provs = PROVIDES[n] || [];
+  const downs = state.g.edges.filter(e => e.from === n).map(e => e.to);
+
+  detail.innerHTML = `
+    <div class="d-head">
+      <span class="d-cat" style="background:${c}22;color:${c}"><i style="background:${c}"></i>${CAT[meta.cat].cn}</span>
+      <h3>${meta.label}</h3>
+      <div class="d-id">${n}</div>
+    </div>
+    <p class="d-desc">${meta.desc}</p>
+    <div class="kv">
+      <div class="r"><span class="k">节点版本</span><span class="v">v${meta.v}</span></div>
+      <div class="r"><span class="k">图缓存</span><span class="v" style="color:${meta.cache?"#4ec98a":"#7c8aa5"}">${meta.cache?"可缓存":"直通"}</span></div>
+      <div class="r"><span class="k">产物校验器</span><span class="v">${meta.validator?"有":"无"}</span></div>
+      <div class="r"><span class="k">指纹策略</span><span class="v">${meta.fp}</span></div>
+      <div class="r"><span class="k">资源锁</span><span class="v">output_dir</span></div>
+    </div>
+    <p class="sec-title" style="margin-bottom:7px">依赖产物 · ${reqs.length}</p>
+    <div class="arts">
+      ${reqs.length
+        ? reqs.map(a=>`<div class="art in"><span class="arrow">↓</span><span class="mono">${a}</span></div>`).join("")
+        : `<div class="art in"><span class="arrow">↓</span><span class="mono" style="color:#5f6d8a">无产物依赖 · 仅 pipeline.argv</span></div>`}
+    </div>
+    <p class="sec-title" style="margin:14px 0 7px">产出产物 · ${provs.length}</p>
+    <div class="arts">
+      ${provs.map(a=>`<div class="art out"><span class="arrow">↑</span><span class="mono">${a}</span>
+        <span style="margin-left:auto;font-size:9.2px;color:#4e5b75;white-space:nowrap">${ART[a]||""}</span></div>`).join("")}
+    </div>
+    ${downs.length ? `<p class="sec-title" style="margin:14px 0 7px">下游节点 · ${downs.length}</p>
+    <div class="arts">${downs.map(d=>`<div class="art"><span class="arrow">→</span><span class="mono">${NODES[d]?NODES[d].label:d}</span></div>`).join("")}</div>` : ""}
+  `;
+}
+
+function resetDetail(){
+  detail.innerHTML = `
+    <div class="empty">
+      点任意节点看它的<b>契约细节</b>。<br><br>
+      每个节点声明 <b>requires</b>（产物依赖）和 <b>provides</b>（产物供给）。连边只由产物构成。<br><br>
+      <b>pipeline.argv</b> 是显式控制依赖——所有节点都依赖它，但它不进缓存键。<br><br>
+      真正决定缓存命中的只有：<b>产物指纹</b> + <b>节点版本</b> + 声明的 fingerprint 设置。
+    </div>`;
+}
+
+/* ============================================================
+   sidebar
+   ============================================================ */
+const scenBox = document.getElementById("scen");
+SCEN.forEach(s => {
+  const b = document.createElement("button");
+  b.innerHTML = `<span class="n">${s.title}</span><span class="s">${s.sub} · ${s.nodes.length} 节点</span>`;
+  b.dataset.id = s.id;
+  if (s.id === state.scen.id) b.classList.add("on");
+  b.onclick = () => {
+    document.querySelectorAll(".scen button").forEach(x=>x.classList.remove("on"));
+    b.classList.add("on");
+    state.scen = s; state.sel = null; state.hover = null;
+    state.view = {dx:0,dy:0,k:1};
+    resetDetail();
+    render();
+  };
+  scenBox.appendChild(b);
+});
+
+const legendBox = document.getElementById("legend");
+Object.entries(CAT).forEach(([k,v]) => {
+  const d = document.createElement("div");
+  d.className = "lg";
+  d.innerHTML = `<i style="background:${v.color}"></i><span>${v.cn}</span>`;
+  legendBox.appendChild(d);
+});
+
+const dictBox = document.getElementById("dict");
+const byCat = {};
+Object.entries(NODES).forEach(([n,m]) => { (byCat[m.cat] = byCat[m.cat]||[]).push([n,m]); });
+Object.entries(CAT).forEach(([ck,cv]) => {
+  if (!byCat[ck]) return;
+  const grp = document.createElement("div");
+  grp.className = "g";
+  grp.innerHTML = `<div class="gh" style="color:${cv.color}aa">${cv.cn}</div>`;
+  byCat[ck].forEach(([n,m]) => {
+    const it = document.createElement("div");
+    it.className = "it";
+    it.innerHTML = `<span class="bar" style="background:${cv.color}"></span>
+      <span>${n.replace("core.","")}</span>
+      <span class="cv ${m.cache?"cache":""}">${m.cache?"C":"–"}</span>`;
+    it.onclick = () => {
+      const s = SCEN.find(s => s.nodes.includes(n));
+      if (!s) return;
+      const btn = [...document.querySelectorAll(".scen button")].find(b=>b.dataset.id===s.id);
+      if (btn) btn.click();
+      setTimeout(()=>select(n), 20);
+    };
+    grp.appendChild(it);
+  });
+  dictBox.appendChild(grp);
+});
+
+document.getElementById("tgCtrl").onclick = e => {
+  state.showCtrl = !state.showCtrl;
+  e.currentTarget.classList.toggle("on", state.showCtrl);
+  render();
+};
+document.getElementById("tgArt").onclick = e => {
+  state.showArt = !state.showArt;
+  e.currentTarget.classList.toggle("on", state.showArt);
+  updateHighlight();
+};
+document.getElementById("tgReset").onclick = () => {
+  state.view = {dx:0,dy:0,k:1}; state.sel = null; state.hover = null;
+  resetDetail(); render();
+};
+
+/* zoom / pan */
+svg.addEventListener("wheel", e => {
+  e.preventDefault();
+  const f = e.deltaY > 0 ? 0.9 : 1.11;
+  state.view.k = Math.min(6, Math.max(0.6, state.view.k * f));
+  applyView();
+}, {passive:false});
+
+let drag = null;
+svg.addEventListener("mousedown", e => {
+  drag = { x:e.clientX, y:e.clientY, dx:state.view.dx, dy:state.view.dy };
+  svg.classList.add("drag");
+});
+window.addEventListener("mousemove", e => {
+  if (!drag || !state.lay) return;
+  const r = svg.getBoundingClientRect();
+  const fit = Math.min(Math.min((r.width-8)/state.lay.width, (r.height-8)/state.lay.height), 1.16);
+  const k = fit * state.view.k;
+  state.view.dx = drag.dx - (e.clientX - drag.x)/k;
+  state.view.dy = drag.dy - (e.clientY - drag.y)/k;
+  applyView();
+});
+window.addEventListener("mouseup", () => { drag = null; svg.classList.remove("drag"); });
+
+const guide = document.getElementById("ingestGuide");
+document.getElementById("openGuide").addEventListener("click", () => guide.showModal());
+window.addEventListener("keydown", e => {
+  if (guide.open) return;
+  if (e.key === "Escape"){ state.sel = null; updateHighlight(); resetDetail(); }
+  if (e.key === "c" || e.key === "C") document.getElementById("tgCtrl").click();
+  if (e.key === "a" || e.key === "A") document.getElementById("tgArt").click();
+});
+window.addEventListener("resize", () => applyView());
+
+resetDetail();
+render();
+</script>
+</body>
+</html>
