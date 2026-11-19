@@ -1,4 +1,7 @@
+from collections import Counter
+import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -25,7 +28,8 @@ class ChineseIngestTests(unittest.TestCase):
     def populate(self, text="这是一段正文，保留日期[1932]和解释[原文说明]。"):
         job = self.root / "job"
         (job / "images").mkdir(parents=True)
-        v.write(job / "local_paddleocr_job.json", dict(source_pdf=dict(sha256=v.sha(self.source))))
+        self.job_manifest = job / "local_paddleocr_job.json"
+        v.write(self.job_manifest, dict(source_pdf=dict(sha256=v.sha(self.source))))
         manifest = v.read(self.ws / v.MANIFEST)
         for page in (1, 2):
             image = job / "images" / f"page_{page:04d}.jpg"
@@ -44,6 +48,125 @@ class ChineseIngestTests(unittest.TestCase):
 
     def run_stage(self, stage):
         return v.run(dict(workspace=str(self.ws), stage=stage))
+
+    def rewrite_preserving_mtime(self, path, content):
+        before = path.stat()
+        self.assertNotEqual(path.read_bytes(), content)
+        path.write_bytes(content)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = path.stat()
+        self.assertEqual((after.st_size, after.st_mtime_ns), (before.st_size, before.st_mtime_ns))
+
+    def test_status_and_reconstruct_read_and_hash_inputs_once_per_snapshot(self):
+        self.populate()
+        paths = (self.source, self.job_manifest)
+        content_paths = {path.read_bytes(): path for path in paths}
+        reads, hashes = Counter(), Counter()
+        original_open, original_sha256 = Path.open, hashlib.sha256
+
+        def count_open(path, mode="r", *args, **kwargs):
+            if path in paths and mode in ("r", "rb"):
+                reads[path] += 1
+            return original_open(path, mode, *args, **kwargs)
+
+        def count_sha256(data=b"", **kwargs):
+            if data in content_paths:
+                hashes[content_paths[data]] += 1
+            return original_sha256(data, **kwargs)
+
+        with (
+            patch.object(Path, "open", count_open),
+            patch.object(hashlib, "sha256", count_sha256),
+            patch.object(v, "load_ocr", wraps=v.load_ocr) as load,
+        ):
+            status = v.dispatch(dict(command="status", args=dict(workspace=str(self.ws))))
+            self.assertEqual(status["ocr_pages"], [1, 2])
+            self.assertTrue(status["source_current"])
+            self.assertEqual(reads, dict.fromkeys(paths, 1))
+            self.assertEqual(hashes, dict.fromkeys(paths, 1))
+            self.assertEqual(load.call_count, 1)
+
+            reads.clear()
+            hashes.clear()
+            load.reset_mock()
+            self.assertTrue(self.run_stage("reconstruct")["state"]["reconstructed"])
+            self.assertEqual(reads, dict.fromkeys(paths, 3))
+            self.assertEqual(hashes, dict.fromkeys(paths, 3))
+            self.assertEqual(load.call_count, 3)
+
+    def test_new_snapshot_detects_content_changes_with_same_size_and_mtime(self):
+        self.populate()
+        initial = self.run_stage("reconstruct")["state"]
+        self.assertTrue(initial["reconstructed"])
+        image = Path(initial["page_images"]["1"])
+        page_record = self.ws / "pages/page_0001.json"
+        for path, before, after in (
+            (self.source, b"/Size ", b"/Size\t"),
+            (self.job_manifest, b'  "source_pdf"', b'\t "source_pdf"'),
+            (image, b"JFIF\x00\x01\x01", b"JFIF\x00\x01\x02"),
+            (page_record, b"0.99", b"0.90"),
+        ):
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+                self.rewrite_preserving_mtime(path, original.replace(before, after, 1))
+                state = v.snapshot(self.ws)[0]
+                self.assertFalse(state["reconstructed"])
+                self.assertNotEqual(state["fingerprint"], initial["fingerprint"])
+                self.assertEqual(state["issues"], [])
+                self.assertEqual(state["source_current"], path != self.source)
+                self.assertEqual(state["ocr_sha256"] == initial["ocr_sha256"], path == self.source)
+                self.rewrite_preserving_mtime(path, original)
+                self.assertTrue(v.snapshot(self.ws)[0]["reconstructed"])
+
+    def test_bad_shared_job_reports_all_affected_pages(self):
+        self.populate()
+        for data, error in (
+            (b"{}", "OCR job source provenance mismatch"),
+            (b"{", "Expecting property name"),
+            (None, "OCR job source provenance mismatch"),
+        ):
+            with self.subTest(data=data):
+                if data is None:
+                    self.job_manifest.unlink()
+                else:
+                    self.job_manifest.write_bytes(data)
+                state = v.snapshot(self.ws)[0]
+                self.assertEqual(state["ocr_pages"], [])
+                self.assertEqual(len(state["issues"]), 3)
+                for page, issue in enumerate(state["issues"][:2], 1):
+                    self.assertTrue(issue.startswith(f"Page {page}: {error}"), issue)
+                self.assertEqual(state["issues"][-1], "Full OCR page coverage required")
+                with self.assertRaisesRegex(ValueError, error):
+                    self.run_stage("reconstruct")
+
+    def test_reconstruct_preserves_low_confidence_review_gate(self):
+        self.populate()
+        page_record = self.ws / "pages/page_0001.json"
+        page_record.write_bytes(page_record.read_bytes().replace(b"0.99", b"0.90", 1))
+        self.review()
+        with self.assertRaisesRegex(ValueError, "Every low-confidence line"):
+            self.run_stage("reconstruct")
+        review_path = self.ws / "source-review.json"
+        review = v.read(review_path)
+        review["low_confidence_lines"] = [dict(pdf_page=1, line_index=0, note="Synthetic header checked")]
+        v.write(review_path, review)
+        self.assertTrue(self.run_stage("reconstruct")["state"]["reconstructed"])
+
+    def test_changed_ocr_job_during_reconstruct_cannot_receive_receipt(self):
+        self.populate()
+        original_reconstruct = v.reconstruct
+
+        def reconstruct_then_change_job(*args):
+            result = original_reconstruct(*args)
+            content = self.job_manifest.read_bytes().replace(b'  "source_pdf"', b'\t "source_pdf"', 1)
+            self.rewrite_preserving_mtime(self.job_manifest, content)
+            return result
+
+        with patch.object(v, "reconstruct", side_effect=reconstruct_then_change_job):
+            with self.assertRaisesRegex(ValueError, "Source review ocr_sha256 is stale"):
+                self.run_stage("reconstruct")
+        self.assertNotIn("reconstructed", v.read(self.ws / v.MANIFEST))
+        self.assertFalse(v.snapshot(self.ws)[0]["reconstructed"])
 
     def test_cross_page_paragraph_and_archive_coverage(self):
         self.populate()

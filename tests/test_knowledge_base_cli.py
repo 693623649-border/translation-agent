@@ -9,6 +9,7 @@ from typing import Sequence
 from unittest.mock import patch
 
 from ingestion.book_pipeline import write_knowledge_base
+from knowledge import rag_knowledge_base as rag
 from knowledge.knowledge_base_cli import main
 from knowledge.rag_knowledge_base import metadata_sidecar_path_for, vector_index_path_for
 
@@ -237,6 +238,21 @@ class KnowledgeBaseCliTests(unittest.TestCase):
         self.assertTrue(vector_index_path_for(self.kb).is_file())
         self.assertEqual(payload["embedding"]["status"], "ready")
         self.assertEqual(payload["registered"]["provider"], "zhipu")
+
+    def test_repeat_register_reuses_validated_vectors_and_checks_final_files(self) -> None:
+        initial, repeated = io.StringIO(), io.StringIO()
+        with patch("knowledge.knowledge_base_cli.ZhipuEmbeddingProvider", FakeZhipuProvider):
+            self.assertEqual(main(["register", str(self.output)], initial), 0)
+            with (
+                patch.object(FakeZhipuProvider, "embed_documents", side_effect=AssertionError),
+                patch.object(rag, "_load_embedding_index", wraps=rag._load_embedding_index) as reads,
+            ):
+                self.assertEqual(main(["register", str(self.output)], repeated), 0)
+        self.assertEqual(_json(initial), _json(repeated))
+        self.assertLessEqual(reads.call_count, 2)
+        self.assertTrue(reads.call_args_list)
+        for request in reads.call_args_list:
+            self.assertTrue(request.kwargs["expected_index_sha256"])
 
     def test_register_refuses_untranslated_foreign_chunks(self) -> None:
         foreign = [

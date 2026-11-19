@@ -53,8 +53,9 @@ def snapshot(workspace):
     manifest = read(workspace / MANIFEST)
     records, ocr_sha, issues, low = load_ocr(workspace, manifest)
     source = Path(manifest["source"])
-    current = source.is_file() and sha(source) == manifest["source_sha256"]
-    base = dict(source_sha256=sha(source) if source.is_file() else None, identity={k:manifest[k] for k in ("title","author","page_count")}, ocr_sha256=ocr_sha, files=hashes(workspace, RECON_FILES))
+    source_sha = sha(source) if source.is_file() else None
+    current = source_sha is not None and source_sha == manifest["source_sha256"]
+    base = dict(source_sha256=source_sha, identity={k:manifest[k] for k in ("title","author","page_count")}, ocr_sha256=ocr_sha, files=hashes(workspace, RECON_FILES))
     fingerprint = digest(base)
     reconstructed = current and not issues and manifest.get("reconstructed", {}).get("fingerprint") == fingerprint
     published_files = hashes(workspace, ["knowledge_base.jsonl", "chapters.json", docx_name(manifest),"knowledge_base.meta.jsonl"])
@@ -156,14 +157,17 @@ def _run(args):
         plan_path = Path(args.get("plan_file") or workspace / "reconstruction-plan.json").resolve()
         review_path = Path(args.get("source_review_file") or workspace / "source-review.json").resolve()
         plan, review = read(plan_path), read(review_path)
-        _, _, _, low = load_ocr(workspace, manifest)
+        low = state["low_confidence_lines"]
         result = reconstruct(workspace, manifest, plan, review, sha(plan_path), records, state["ocr_sha256"], low)
         # Copy exact bytes: review refers to the user's file hash, not a reserialization.
         plan_bytes, review_bytes = plan_path.read_bytes(), review_path.read_bytes()
         (workspace / "reconstruction-plan.json").write_bytes(plan_bytes)
         (workspace / "source-review.json").write_bytes(review_bytes)
-        state = snapshot(workspace)[0]
-        manifest["reconstructed"] = dict(fingerprint=state["fingerprint"], **result)
+        rebuilt_state = snapshot(workspace)[0]
+        require(rebuilt_state["source_current"], "Source PDF changed or missing")
+        require(not rebuilt_state["issues"], "; ".join(rebuilt_state["issues"]))
+        require(rebuilt_state["ocr_sha256"] == state["ocr_sha256"], "Source review ocr_sha256 is stale")
+        manifest["reconstructed"] = dict(fingerprint=rebuilt_state["fingerprint"], **result)
     elif stage == "publish":
         require(state["reconstructed"], "Fresh successful reconstruction receipt required")
         from tools.kb_ingest_plugin.kb_ingest import ingest_source

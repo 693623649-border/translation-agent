@@ -135,6 +135,28 @@ class ParagraphTranslationTests(unittest.TestCase):
         self.assertEqual(translator.last_telemetry['requests'], 2)
         self.assertEqual(translator.last_telemetry['retries'], 1)
 
+    def test_local_japanese_retry_keeps_selected_prompt_and_quote_diagnostics(self):
+        source = '彼は「猫」と言った。'
+        translation = '他说「猫」。'
+        client = Client(['他说“猫”。', translation])
+        client.provider_name = 'local'
+        translator = ParagraphTranslator(client)
+        prompt, system, version = selected_language_prompt(
+            source, 'ja', '简体中文', '前文', '后文', local_provider=True,
+        )
+
+        result = translator.translate(source, context_before='前文', context_after='后文')
+
+        self.assertEqual(result, translation)
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(client.calls[0], (prompt, system))
+        retry_prompt, retry_system = client.calls[1]
+        self.assertEqual(retry_system, system)
+        self.assertTrue(retry_prompt.startswith(prompt + '\n上次输出未通过检查：'))
+        self.assertIn("Expected quote sequence: '「」'; received: '';", retry_prompt)
+        self.assertEqual(translator.last_telemetry['language_prompt_version'], version)
+        self.assertEqual(translator.last_telemetry['retries'], 1)
+
     def test_nested_angle_quotes_continue_across_pages(self):
         translator = ParagraphTranslator(Client(['理发后我读到《生日很好》。']))
         self.assertEqual(

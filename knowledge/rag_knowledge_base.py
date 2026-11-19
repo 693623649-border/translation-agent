@@ -678,6 +678,13 @@ def _load_validated_rag_snapshot(
     source: Path,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], RagEmbeddingMetadata | None, dict[str, tuple[float, ...]]]:
     rows, documents_sha256 = _load_knowledge_snapshot(source)
+    manifest, metadata, vectors = _validate_rag_sidecars(source, rows, documents_sha256)
+    return rows, manifest, metadata, vectors
+
+
+def _validate_rag_sidecars(
+    source: Path, rows: list[dict[str, Any]], documents_sha256: str,
+) -> tuple[dict[str, Any], RagEmbeddingMetadata | None, dict[str, tuple[float, ...]]]:
     metadata = None
     vectors = {}
     manifest = _read_manifest_file(source)
@@ -736,7 +743,7 @@ def _load_validated_rag_snapshot(
             raise RagIndexStaleError(
                 f"Embedding manifest and index disagree: {manifest_path_for(source)}"
             )
-    return rows, manifest, metadata, vectors
+    return manifest, metadata, vectors
 
 
 def rag_manifest_is_current(knowledge_base_path: Path | str) -> bool:
@@ -756,23 +763,25 @@ def initialize_rag_manifest(knowledge_base_path: Path | str) -> dict[str, Any]:
     """
 
     source = Path(knowledge_base_path)
-    rows = load_knowledge_rows(source)
-    documents_sha256 = _sha256_file(source)
+    rows, documents_sha256 = _load_knowledge_snapshot(source)
+    manifest, _ = _initialize_rag_sidecars(source, rows, documents_sha256)
+    return manifest
+
+
+def _initialize_rag_sidecars(
+    source: Path, rows: list[dict[str, Any]], documents_sha256: str,
+) -> tuple[dict[str, Any], RagEmbeddingMetadata | None]:
     from knowledge.rag_apparatus import annotate_apparatus
     annotate_apparatus(source)
     try:
-        current = read_rag_manifest(source)
+        manifest, metadata, _ = _validate_rag_sidecars(source, rows, documents_sha256)
     except RagError:
-        current = None
-    if current is not None:
-        return current
-    manifest = _pending_manifest(
-        source,
-        chunk_count=len(rows),
-        documents_sha256=documents_sha256,
-    )
-    _atomic_write_text(manifest_path_for(source), _json_text(manifest))
-    return manifest
+        manifest = _pending_manifest(
+            source, chunk_count=len(rows), documents_sha256=documents_sha256,
+        )
+        _atomic_write_text(manifest_path_for(source), _json_text(manifest))
+        return manifest, None
+    return manifest, metadata
 
 
 def _embedding_document(row: Mapping[str, Any]) -> str:
@@ -790,27 +799,20 @@ def build_embedding_index(
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size <= 0:
         raise ValueError("batch_size must be a positive integer")
     source = Path(knowledge_base_path)
-    manifest = initialize_rag_manifest(source)
-    rows = load_knowledge_rows(source)
-    documents_sha256 = _sha256_file(source)
+    rows, documents_sha256 = _load_knowledge_snapshot(source)
+    _, existing_metadata = _initialize_rag_sidecars(source, rows, documents_sha256)
     provider_name, model = _provider_identity(provider)
-    existing_embedding = manifest["retrieval"]["embedding"]
     requested_dimensions = getattr(provider, "dimensions", None)
     if (
-        existing_embedding["status"] == "ready"
-        and existing_embedding["provider"] == provider_name
-        and existing_embedding["model"] == model
+        existing_metadata is not None
+        and existing_metadata.provider_name == provider_name
+        and existing_metadata.model == model
         and (
             requested_dimensions is None
-            or existing_embedding["dimensions"] == requested_dimensions
+            or existing_metadata.dimensions == requested_dimensions
         )
     ):
-        metadata, _vectors = _load_embedding_index(
-            source,
-            expected_documents_sha256=documents_sha256,
-            expected_ids=[str(row["id"]) for row in rows],
-        )
-        return metadata
+        return existing_metadata
     cache_path = source.with_suffix(".embedding-cache.json")
     cache: dict[str, Any] = {}
     try:

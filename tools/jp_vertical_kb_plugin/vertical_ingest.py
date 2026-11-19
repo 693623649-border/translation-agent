@@ -277,6 +277,7 @@ def run(args):
         attempt["status"] = "failed"
         raise
     finally:
+        attempt["elapsed_seconds"] = round(time.monotonic() - started, 3)
         with log.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(attempt) + "\n")
     return dict(status="passed", stage=stage, workspace=str(workspace), verified=manifest.get("verified"))

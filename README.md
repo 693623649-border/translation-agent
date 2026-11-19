@@ -107,6 +107,7 @@ translation-agent plan book/input.pdf -o outputs/input `
 | `recipes/outline-word.toml` | 从现有 PDF 书签生成 Word | `publication.word_report` |
 
 `outline-word` 需要有效书签。只选择 `publication.docx` 得到的是待验收中间产物。
+遇到入库缓慢，先按输入区分首次处理和失败续跑，见[单书入库提速方案与实测](docs/ingest-throughput.md)。
 
 <a id="translation"></a>
 ## 04 · 执行导入、校勘与翻译

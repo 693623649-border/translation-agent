@@ -62,6 +62,20 @@ class VerticalIngestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 v.ranges(invalid, 4)
 
+    def test_journal_times_failed_work_without_marking_it_complete(self):
+        self.populate()
+        with (
+            patch.object(v.time, 'monotonic', side_effect=[100, 101, 104.5]),
+            patch.object(v, 'execute', side_effect=ValueError('retry this page')),
+            self.assertRaisesRegex(ValueError, 'retry this page'),
+        ):
+            v.run(dict(workspace=str(self.ws), stage='translate', pages=[2]))
+        journal = (self.ws / 'vertical-attempts.jsonl').read_text(encoding='utf-8')
+        started, failed = map(json.loads, journal.splitlines())
+        self.assertEqual([started['status'], failed['status']], ['running', 'failed'])
+        self.assertEqual(failed['pages'], [2])
+        self.assertEqual(failed['elapsed_seconds'], 4.5)
+
     def test_mixed_models_and_source_hash_independent_of_translation(self):
         before, _, records = self.populate()
         self.gate()

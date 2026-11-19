@@ -48,6 +48,7 @@ def load_ocr(workspace, manifest):
     from ingestion.book_pipeline import load_page_records
     records = load_page_records(workspace)
     result, issues, low = {}, [], []
+    job_hashes = {}
     for record in records:
         page = record.pdf_page
         try:
@@ -64,8 +65,14 @@ def load_ocr(workspace, manifest):
             image = Path(manifest.get("page_images", {}).get(str(page), "__missing__"))
             require(image.is_file(), "retained page image missing")
             job_path = image.parent.parent / "local_paddleocr_job.json"
-            require(job_path.is_file() and read(job_path).get("source_pdf", {}).get("sha256") == manifest["source_sha256"], "OCR job source provenance mismatch")
-            result[page] = dict(lines=lines, raw_text=record.text, image=str(image), image_sha256=sha(image), job_sha256=sha(job_path))
+            job_key = str(job_path)
+            if job_key not in job_hashes:
+                require(job_path.is_file(), "OCR job source provenance mismatch")
+                job_bytes = job_path.read_bytes()
+                job = json.loads(job_bytes.decode("utf-8"))
+                require(job.get("source_pdf", {}).get("sha256") == manifest["source_sha256"], "OCR job source provenance mismatch")
+                job_hashes[job_key] = hashlib.sha256(job_bytes).hexdigest()
+            result[page] = dict(lines=lines, raw_text=record.text, image=str(image), image_sha256=sha(image), job_sha256=job_hashes[job_key])
         except (ValueError, KeyError, TypeError) as exc:
             issues.append(f"Page {page}: {exc}")
     if len(records) != len(result) or set(result) != set(range(1, manifest["page_count"] + 1)):

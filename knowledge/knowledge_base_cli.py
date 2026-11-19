@@ -313,24 +313,24 @@ def _command_register(args: argparse.Namespace, stdout: TextIO) -> int:
         }
         _json_line(payload, stdout)
         return 1
-    initialize_rag_manifest(knowledge_base_path)
-    payload = _status_payload(knowledge_base_path)
-    if not args.lexical_only:
+    if args.lexical_only:
+        initialize_rag_manifest(knowledge_base_path)
+        registered = {"embedding_index": None, "mode": "lexical"}
+    else:
         metadata = build_embedding_index(
             knowledge_base_path,
             _zhipu_provider(args),
             batch_size=args.batch_size,
         )
-        payload = _status_payload(knowledge_base_path)
-        payload["registered"] = {
+        registered = {
             "embedding_index": str(metadata.index_path),
             "provider": metadata.provider_name,
             "model": metadata.model,
             "dimensions": metadata.dimensions,
             "chunk_count": metadata.chunk_count,
         }
-    else:
-        payload["registered"] = {"embedding_index": None, "mode": "lexical"}
+    payload = _status_payload(knowledge_base_path)
+    payload["registered"] = registered
     if language:
         payload["language_gate"] = {
             "pending_count": language["pending_count"],

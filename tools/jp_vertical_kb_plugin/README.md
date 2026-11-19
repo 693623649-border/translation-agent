@@ -12,6 +12,7 @@
 `ocr` 和 `translate` 还需 `pages`：从 1 开始的精确页号数组，每次最多 100 页。
 离散页只合并相邻区间，切换模型不会扩大重试范围。`timeout_seconds` 默认 600，范围 1–3600；
 按页缓存恢复。超时/取消后查看 `vertical-attempts.jsonl`、页记录和 Docker 作业状态再继续。
+新日志的 `passed` / `failed` 行用 `elapsed_seconds` 记录阶段执行耗时，不含前置状态检查或两阶段之间等待审阅的时间。
 
 `compile` 需核验目录和源审阅记录；`verify` 运行完整出版验收与实际 Word 渲染；`register` 还需
 与当前产物及实际渲染结果匹配的版面审阅。证据格式、CLI 示例和适用边界见

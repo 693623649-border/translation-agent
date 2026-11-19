@@ -167,53 +167,110 @@ def _image_path(images_dir: Path, page: int) -> Path:
     return images_dir / f"page_{page:04d}.jpg"
 
 
+def _restore_render(
+    receipt_path: Path,
+    temp: Path,
+    page: int,
+    backend: str,
+    manifest: dict[str, Any],
+) -> bool:
+    receipt = read_json_object(receipt_path)
+    work_dir = receipt.get("work_dir")
+    if not isinstance(work_dir, str):
+        return False
+    try:
+        previous_image = _resolve_under_io(
+            _image_path(Path(work_dir) / "images", page), backend
+        )
+        if read_json_object(previous_image.parent.parent / MANIFEST_NAME) != manifest:
+            return False
+        data = previous_image.read_bytes()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if hashlib.sha256(data).hexdigest() != receipt.get("sha256"):
+        return False
+    temp.write_bytes(data)
+    return True
+
+
 def _render_pages(
     pdf_path: Path,
-    images_dir: Path,
+    work_dir: Path,
     args: argparse.Namespace,
     *,
     reuse: bool,
     pages: Iterable[int],
+    manifest: dict[str, Any],
 ) -> None:
     from ingestion.book_pipeline import render_pdf_page
 
-    params = _render_params(args)
+    images_dir = work_dir / "images"
+    params = manifest["render"]
+    cache_dir = _io_root(args.backend) / "render-cache" / sha256_text(
+        json.dumps(manifest, sort_keys=True)
+    )
     page_list = list(pages)
     pending = [
         page
         for page in page_list
         if args.force_render or not reuse or not _image_path(images_dir, page).is_file()
     ]
-    if not pending:
-        print(f"[render] total={len(page_list)} cached={len(page_list)} pending=0")
-        return
-
-    images_dir.mkdir(parents=True, exist_ok=True)
     print(
         f"[render] total={len(page_list)} cached={len(page_list) - len(pending)} "
         f"pending={len(pending)}"
     )
 
-    def render_one(page: int) -> None:
+    def render_one(page: int) -> str | None:
         target = _image_path(images_dir, page)
         temp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-        render_pdf_page(
-            pdf_path,
-            page,
-            temp,
-            dpi=params["dpi"],
-            max_side=params["max_side"],
-            quality=params["jpeg_quality"],
-        )
-        os.replace(temp, target)
+        try:
+            digest = None
+            if args.force_render or not _restore_render(
+                cache_dir / f"{target.stem}.json", temp, page, args.backend, manifest
+            ):
+                render_pdf_page(
+                    pdf_path,
+                    page,
+                    temp,
+                    dpi=params["dpi"],
+                    max_side=params["max_side"],
+                    quality=params["jpeg_quality"],
+                )
+                digest = _sha256_file(temp)
+            os.replace(temp, target)
+            return digest
+        finally:
+            temp.unlink(missing_ok=True)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futures = {pool.submit(render_one, page): page for page in pending}
-        for future in concurrent.futures.as_completed(futures):
-            page = futures[future]
-            future.result()
-            if page == pending[-1] or len(pending) <= 20:
-                print(f"[render-page] page={page}", flush=True)
+    rendered: dict[int, str] = {}
+    if pending:
+        images_dir.mkdir(parents=True, exist_ok=True)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+            futures = {pool.submit(render_one, page): page for page in pending}
+            for future in concurrent.futures.as_completed(futures):
+                page = futures[future]
+                digest = future.result()
+                if digest is not None:
+                    rendered[page] = digest
+                if page == pending[-1] or len(pending) <= 20:
+                    print(f"[render-page] page={page}", flush=True)
+        print(f"[render-cache] restored={len(pending) - len(rendered)}", flush=True)
+
+    source = manifest["source_pdf"]
+    stat = pdf_path.stat()
+    if (stat.st_size, stat.st_mtime_ns) != (source["size"], source["mtime_ns"]):
+        raise RuntimeError("source PDF changed while preparing page images")
+    _validate_images(images_dir, page_list)
+    _atomic_write_json(work_dir / MANIFEST_NAME, manifest)
+    for page, digest in rendered.items():
+        try:
+            write_json_atomic(
+                cache_dir / f"page_{page:04d}.json",
+                {"work_dir": str(work_dir), "sha256": digest},
+            )
+        except OSError as exc:
+            print(f"[render-cache] unable to save receipt: {exc}", file=sys.stderr)
+            break
 
 
 def _validate_images(images_dir: Path, pages: Iterable[int]) -> None:
@@ -759,10 +816,13 @@ def main(argv: list[str] | None = None) -> int:
 
         if not args.ocr_only:
             _render_pages(
-                source_pdf, images_dir, args, reuse=reuse, pages=pages
+                source_pdf,
+                work_dir,
+                args,
+                reuse=reuse,
+                pages=pages,
+                manifest=expected_manifest,
             )
-            _validate_images(images_dir, pages)
-            _atomic_write_json(manifest_path, expected_manifest)
         else:
             if not reuse:
                 return _die(f"--ocr-only requires a matching manifest at {manifest_path}")

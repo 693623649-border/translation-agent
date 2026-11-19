@@ -127,24 +127,63 @@ class ScanTranslationIntegrationTests(unittest.TestCase):
             report = json.loads((directory / "audit/ocr-structure-issues.json").read_text(encoding="utf-8"))
             self.assertEqual(report["status"], "blocked_before_translation")
             self.assertIn("17", report["pages"])
+            self.assertFalse((directory / "audit/performance/translation-runs.jsonl").exists())
 
-    def test_failed_repair_is_bounded_and_recorded_without_checkpoint_translation(self):
-        client = RecordingClient(["引号丢失。", "引号仍然丢失。"])
+    def test_run_history_survives_failed_repair_resume_and_cache_hit(self):
+        client = RecordingClient(["他说话了。", "引号丢失。", "引号仍然丢失。", "「原文的引用」。"])
         record = PageRecord(17, "「原文の引用」。", language="ja")
+        records = [PageRecord(1, "彼が話した。", language="ja"), record]
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
+            performance = directory / "audit/performance"
+            summary_path = performance / "translation-run-summary.json"
+            requests_path = performance / "translation-requests.jsonl"
+            history_path = performance / "translation-runs.jsonl"
             with self.assertRaisesRegex(RuntimeError, "1 failed page"):
-                self.run_translation([record], directory, client)
-            summary = json.loads((directory / "audit/performance/translation-run-summary.json").read_text(encoding="utf-8"))
-            event = json.loads((directory / "audit/performance/translation-requests.jsonl").read_text(encoding="utf-8"))
-            self.assertEqual(len(client.prompts), 2)
-            self.assertEqual(summary["requests"], 2)
+                self.run_translation(records, directory, client)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            events = [json.loads(line) for line in requests_path.read_text(encoding="utf-8").splitlines()]
+            saved_history = history_path.read_text(encoding="utf-8")
+            failed = json.loads(saved_history)
+            self.assertEqual(len(client.prompts), 3)
+            self.assertEqual(summary["requests"], 3)
             self.assertEqual(summary["repairs"], 1)
             self.assertEqual(summary["failed_pages"], [17])
             self.assertTrue(summary["structural_checks_only"])
-            self.assertEqual(event["status"], "failed")
-            self.assertEqual(len(event["request_seconds"]), 2)
+            self.assertEqual(events[1]["status"], "failed")
+            self.assertEqual(events[1]["error_type"], "TranslationQualityError")
+            self.assertNotIn("error", events[1])
+            self.assertEqual(len(events[1]["request_seconds"]), 2)
             self.assertEqual(record.translated_text, "")
+            self.assertEqual(failed["status"], "failed")
+            self.assertEqual(failed["requested_pages"], [1, 17])
+            self.assertEqual({event["run_id"] for event in events}, {failed["run_id"]})
+            self.assertEqual({key: failed[key] for key in summary}, summary)
+            self.assertAlmostEqual(
+                failed["request_seconds_sum"],
+                sum(seconds for event in events for seconds in event["request_seconds"]),
+            )
+
+            store = PageStore(directory)
+            reloaded = [store.load(1), store.load(17)]
+            self.run_translation(reloaded, directory, client)
+            self.assertEqual(len(client.prompts), 4)
+            self.assertEqual(reloaded[1].translated_text, "「原文的引用」。")
+            resumed_history = history_path.read_text(encoding="utf-8")
+            self.assertTrue(resumed_history.startswith(saved_history))
+            _, resumed = [json.loads(line) for line in resumed_history.splitlines()]
+            self.assertEqual(resumed["status"], "passed")
+            self.assertEqual(resumed["requested_pages"], [17])
+            self.assertEqual(resumed["failed_pages"], [])
+            self.assertEqual(resumed["requests"], 1)
+            self.assertNotEqual(resumed["run_id"], failed["run_id"])
+            self.assertNotIn(record.text, resumed_history)
+            self.assertNotIn(reloaded[1].translated_text, resumed_history)
+
+            self.run_translation(reloaded, directory, client)
+            self.assertEqual(len(client.prompts), 4)
+            self.assertEqual(json.loads(summary_path.read_text(encoding="utf-8"))["pages"], 0)
+            self.assertEqual(history_path.read_text(encoding="utf-8"), resumed_history)
 
 
 if __name__ == "__main__":

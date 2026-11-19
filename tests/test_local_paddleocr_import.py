@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import fitz
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
+import local_paddleocr_import as importer
+from ingestion import book_pipeline
 from local_paddleocr_import import (  # noqa: E402
     _mark_visually_blank_pages,
     _model_id,
@@ -224,6 +230,144 @@ class LocalPaddleImportTests(unittest.TestCase):
             report = read_json_object(root / "out" / "audit" / "ocr-fallbacks.json")
             self.assertEqual(report["review_pages"], [1])
             self.assertIn("unclosed_document_quote", report["pages"][0]["reasons"])
+
+
+class RenderCacheTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source = self.root / "synthetic.pdf"
+        with fitz.open() as pdf:
+            for page_number in range(1, 6):
+                page = pdf.new_page(width=160, height=220)
+                page.draw_rect(fitz.Rect(20, 20, 20 + 10 * page_number, 60), fill=(0, 0, 0))
+            pdf.save(self.source)
+        with self.source.open("ab") as stream:
+            stream.write(b"\n% fixture A\n")
+        self.io = self.root / "paddleocr" / "io"
+        self.enterContext(patch.dict(importer.BACKENDS, paddleocr=self.io.parent))
+        self.render = self.enterContext(
+            patch.object(book_pipeline, "render_pdf_page", wraps=book_pipeline.render_pdf_page)
+        )
+        self.ocr = self.enterContext(patch.object(importer, "_run_ocr", side_effect=self._fake_ocr))
+        fallback = self.enterContext(patch.object(importer, "_run_xiaomi_fallback"))
+        self.addCleanup(fallback.assert_not_called)
+
+    def _fake_ocr(self, work_dir, args, model_id, *, tolerate_page_errors) -> bool:
+        for image in sorted((work_dir / "images").glob("page_*.jpg")):
+            page = int(image.stem.removeprefix("page_"))
+            importer._atomic_write_json(work_dir / "pages" / f"{image.stem}.json", {
+                "pdf_page": page,
+                "text": "合成页。",
+                "ocr_model": model_id,
+                "notes": json.dumps({"source_image_sha256": importer._sha256_file(image)}),
+            })
+        return False
+
+    def _run_import(self, start, end, *options, job=None) -> int:
+        command = [
+            str(self.source), "--output-dir", str(self.root / "output"),
+            "--start-page", str(start), "--end-page", str(end), *options,
+        ]
+        if job is not None:
+            command.extend(["--work-dir", str(job)])
+        return importer.main(command)
+
+    def test_reuses_rendered_pages_for_exact_retries(self) -> None:
+        for direction in ("horizontal", "vertical"):
+            with self.subTest(direction=direction):
+                explicit = direction == "horizontal"
+                options = ["--reading-direction", direction]
+                if explicit:
+                    options += ["--dpi", "300", "--max-side", "3500", "--force-ocr"]
+                self.render.reset_mock()
+                self.ocr.reset_mock()
+                job = self.io / "chinese-fixture" / "1-5-first" if explicit else None
+                self.assertEqual(self._run_import(1, 5, *options, job=job), 0)
+                first_job, _, first_model = self.ocr.call_args.args
+                initial_renders = self.render.call_count
+                self.render.reset_mock()
+                self.ocr.reset_mock()
+
+                for page in (2, 5):
+                    job = self.io / "chinese-fixture" / f"{page}-{page}-retry" if explicit else None
+                    self.assertEqual(self._run_import(page, page, *options, job=job), 0)
+                    retry_job, args, model = self.ocr.call_args.args
+                    self.assertNotEqual(first_job, retry_job)
+                    self.assertEqual(args.force_ocr, explicit)
+                    self.assertEqual(model, first_model)
+                    self.assertEqual(
+                        (retry_job / importer.MANIFEST_NAME).read_bytes(),
+                        (first_job / importer.MANIFEST_NAME).read_bytes(),
+                    )
+                    images = list((retry_job / "images").glob("*.jpg"))
+                    self.assertEqual([image.name for image in images], [f"page_{page:04d}.jpg"])
+                    self.assertEqual(images[0].read_bytes(), (first_job / "images" / images[0].name).read_bytes())
+
+                print(
+                    f"{direction}: initial renders={initial_renders}, "
+                    f"retry renders={self.render.call_count}, retry OCR calls={self.ocr.call_count}"
+                )
+                self.assertEqual(initial_renders, 5)
+                self.assertEqual(self.ocr.call_count, 2)
+                self.render.assert_not_called()
+
+    def test_render_cache_rejects_changed_provenance_and_image(self) -> None:
+        first = self.io / "first"
+        self.assertEqual(self._run_import(2, 2, "--render-only", job=first), 0)
+        manifest = first / importer.MANIFEST_NAME
+        wrong_source = read_json_object(manifest)
+        wrong_source["source_pdf"]["sha256"] = "0" * 64
+        manifest.write_text(json.dumps(wrong_source), encoding="utf-8")
+        correct_image = (first / "images" / "page_0002.jpg").read_bytes()
+
+        second = self.io / "second"
+        self.render.reset_mock()
+        self.assertEqual(self._run_import(2, 2, "--render-only", job=second), 0)
+        self.render.assert_called_once()
+        image = second / "images" / "page_0002.jpg"
+        self.assertEqual(image.read_bytes(), correct_image)
+        image.write_bytes(b"corrupted image")
+
+        third = self.io / "third"
+        self.render.reset_mock()
+        self.assertEqual(self._run_import(2, 2, "--render-only", job=third), 0)
+        self.render.assert_called_once()
+        self.assertEqual((third / "images" / image.name).read_bytes(), correct_image)
+
+    def test_force_render_and_source_or_parameter_change_require_render(self) -> None:
+        self.assertEqual(self._run_import(2, 2, "--render-only", job=self.io / "seed"), 0)
+        for index, options in enumerate((
+            ("--force-render",), ("--dpi", "201"), ("--max-side", "3001"),
+            ("--jpeg-quality", "91"), ("--reading-direction", "vertical"),
+        )):
+            with self.subTest(options=options):
+                self.render.reset_mock()
+                self.assertEqual(self._run_import(2, 2, "--render-only", *options, job=self.io / f"job-{index}"), 0)
+                self.render.assert_called_once()
+
+        stat = self.source.stat()
+        self.source.write_bytes(self.source.read_bytes().replace(b"% fixture A", b"% fixture B"))
+        os.utime(self.source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(self.source.stat().st_size, stat.st_size)
+        self.assertEqual(self.source.stat().st_mtime_ns, stat.st_mtime_ns)
+        self.render.reset_mock()
+        self.assertEqual(self._run_import(2, 2, "--render-only", job=self.io / "changed-source"), 0)
+        self.render.assert_called_once()
+
+    def test_cache_hit_preserves_startup_failure_and_ocr_only_gate(self) -> None:
+        self.assertEqual(self._run_import(2, 2, "--render-only", job=self.io / "seed"), 0)
+        job = self.io / "retry"
+        self.render.reset_mock()
+        self.assertEqual(self._run_import(2, 2, "--ocr-only", job=job), 2)
+        self.ocr.assert_not_called()
+
+        self.ocr.side_effect = None
+        self.ocr.return_value = True
+        self.assertEqual(self._run_import(2, 2, "--force-ocr", job=job), 1)
+        self.render.assert_not_called()
+        self.ocr.assert_called_once()
+        self.assertTrue(self.ocr.call_args.args[1].force_ocr)
+        self.assertFalse((self.root / "output" / "_checkpoints").exists())
 
 
 if __name__ == "__main__":

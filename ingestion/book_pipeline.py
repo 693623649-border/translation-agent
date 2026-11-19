@@ -1800,6 +1800,7 @@ def translate_non_chinese_pages(
     *,
     target_language: str,
     force: bool,
+    page_range: range | None = None,
     concurrency: int = 3,
     request_delay: float = 0.0,
     source_language: str | None = None,
@@ -1807,6 +1808,7 @@ def translate_non_chinese_pages(
     translation_model: str = "unspecified",
     translation_identity: ModelIdentity | None = None,
 ) -> None:
+    """Translate selected records with context from the supplied book snapshot."""
     identity = translation_identity or ModelIdentity(
         provider=translation_provider,
         adapter="legacy",
@@ -1816,9 +1818,13 @@ def translate_non_chinese_pages(
         prompt_version=TRANSLATION_PROMPT_VERSION,
     )
     store = PageStore(output_dir)
+    selected_records = (
+        records if page_range is None
+        else [record for record in records if record.pdf_page in page_range]
+    )
     normalized_cached = 0
     if target_language == "简体中文":
-        for record in records:
+        for record in selected_records:
             if not record.translated_text:
                 continue
             cached_physical_pages = _validated_physical_page_texts(
@@ -1862,12 +1868,33 @@ def translate_non_chinese_pages(
                 normalized_cached += 1
     if normalized_cached:
         print(f"[translate] normalized_cached_to_simplified={normalized_cached}")
-    prepared = prepare_scan_pages([asdict(record) for record in records])
-    input_hashes = {record.pdf_page: translation_input_sha256(asdict(record), prepared)
-                    for record in records} if isinstance(translator, ParagraphTranslator) else {}
+    prepared = {}
+    input_hashes = {}
+    if selected_records and isinstance(translator, ParagraphTranslator):
+        prepared = prepare_scan_pages([
+            {
+                "pdf_page": record.pdf_page,
+                "text": record.text,
+                "notes": record.notes,
+                "proofread_text": record.proofread_text,
+                "proofread_source_sha256": record.proofread_source_sha256,
+            }
+            for record in records
+        ])
+        input_hashes = {
+            record.pdf_page: translation_input_sha256(
+                {
+                    "pdf_page": record.pdf_page,
+                    "physical_page_texts": record.physical_page_texts,
+                    "proofread_physical_page_texts": record.proofread_physical_page_texts,
+                },
+                prepared,
+            )
+            for record in selected_records
+        }
     candidates = [
         record
-        for record in records
+        for record in selected_records
         if record.effective_text.strip()
         and record.effective_text.strip() not in NON_CONTENT_MARKERS
         and (source_language is not None or record.language not in {"zh", "unknown"})
@@ -1880,10 +1907,16 @@ def translate_non_chinese_pages(
     ]
     ordered_pages = sorted(prepared)
     if isinstance(translator, ParagraphTranslator):
-        anomalies = ocr_structure_anomalies({page: value["text"] for page, value in prepared.items()})
+        anomalies = (
+            ocr_structure_anomalies({page: value["text"] for page, value in prepared.items()})
+            if candidates else {}
+        )
         blocked = {record.pdf_page: anomalies[record.pdf_page] for record in candidates
                    if record.pdf_page in anomalies}
-        write_json(output_dir / "audit" / "source-layout.json", prepared)
+        write_json(
+            output_dir / "audit" / "source-layout.json",
+            {record.pdf_page: prepared[record.pdf_page] for record in selected_records},
+        )
         if blocked:
             write_json(output_dir / "audit" / "ocr-structure-issues.json", {
                 "status": "blocked_before_translation", "pages": blocked,
@@ -1891,6 +1924,7 @@ def translate_non_chinese_pages(
             })
             raise RuntimeError(f"OCR source needs image review before translation: {sorted(blocked)}")
     run_started = time.perf_counter()
+    run_id = uuid.uuid4().hex
     telemetry_lock = threading.Lock()
     events: list[dict[str, Any]] = []
     telemetry_path = output_dir / "audit" / "performance" / "translation-requests.jsonl"
@@ -1921,7 +1955,7 @@ def translate_non_chinese_pages(
 
     def process(record: PageRecord) -> int:
         page_started = time.perf_counter()
-        event = {"pdf_page": record.pdf_page, "prompt_version": identity.prompt_version,
+        event = {"run_id": run_id, "pdf_page": record.pdf_page, "prompt_version": identity.prompt_version,
                  "source_sha256": record.effective_text_sha256, "status": "failed",
                  "requests": 0, "retries": 0, "request_seconds": []}
         try:
@@ -1964,7 +1998,7 @@ def translate_non_chinese_pages(
             event["status"] = "passed_structural_checks"
             return record.pdf_page
         except Exception as exc:
-            event["error"] = str(exc)
+            event["error_type"] = type(exc).__name__
             raise
         finally:
             event["elapsed_seconds"] = time.perf_counter() - page_started
@@ -1987,14 +2021,27 @@ def translate_non_chinese_pages(
                 continue
             completed += 1
             print(f"[translate] page={page} completed={completed}/{len(candidates)}")
-    write_json(output_dir / "audit" / "performance" / "translation-run-summary.json", {
+    summary = {
         "prompt_version": identity.prompt_version, "pages": len(events),
         "wall_seconds": time.perf_counter() - run_started,
         "requests": sum(event["requests"] for event in events),
         "repairs": sum(event["retries"] for event in events),
         "failed_pages": [page for page, _error in failures],
         "structural_checks_only": True,
-    })
+    }
+    if candidates:
+        request_seconds = [seconds for event in events for seconds in event["request_seconds"]]
+        run = {
+            **summary,
+            "run_id": run_id,
+            "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "status": "failed" if failures else "passed",
+            "requested_pages": sorted({event["pdf_page"] for event in events if event["requests"]}),
+            "request_seconds_sum": sum(request_seconds) if request_seconds else None,
+        }
+        with telemetry_path.with_name("translation-runs.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(run, ensure_ascii=False) + "\n")
+    write_json(telemetry_path.with_name("translation-run-summary.json"), summary)
     if failures:
         failed_pages = [page for page, _ in failures]
         raise RuntimeError(
@@ -6708,17 +6755,13 @@ def _main_unlocked(argv: list[str] | None = None) -> int:
                 target_language=args.target_language,
                 prompt_version=TRANSLATION_PROMPT_VERSION,
             )
-            translation_records = [
-                record
-                for record in records
-                if args.start_page <= record.pdf_page <= end_page
-            ]
             translate_non_chinese_pages(
-                translation_records,
+                records,
                 output_dir,
                 ChatTranslator(translation_client, max_chars=args.translation_max_chars),
                 target_language=args.target_language,
                 force=args.force,
+                page_range=range(args.start_page, end_page + 1),
                 concurrency=translation_workers,
                 request_delay=args.translation_delay,
                 source_language=(
