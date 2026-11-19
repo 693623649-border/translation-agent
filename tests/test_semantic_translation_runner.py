@@ -17,6 +17,7 @@ from translation.semantic_translation_runner import (
     SemanticResponseTruncatedError,
     _deepseek_request,
     build_prompt,
+    main,
     protect_tokens,
     restore_tokens,
     batch_units,
@@ -25,6 +26,49 @@ from translation.semantic_translation_runner import (
 
 
 class SemanticTranslationRunnerTests(unittest.TestCase):
+    def test_magpie_profile_sends_reasoning_effort_and_separates_cache(self) -> None:
+        config = Path(__file__).resolve().parents[1] / "pipeline.toml"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = "A complete English sentence."
+            units = root / "units.jsonl"
+            units.write_text(json.dumps({
+                "id": "c-1", "chapter_id": "c", "sequence": 1,
+                "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+                "source_markdown": source,
+            }) + "\n", encoding="utf-8")
+            output = root / "out.jsonl"
+            response = MagicMock()
+            content = json.dumps({"translations": [
+                {"id": "c-1", "translated_markdown": "一句完整的英语句子。"},
+            ]}, ensure_ascii=False)
+            response.__enter__.return_value.read.return_value = json.dumps({
+                "choices": [{"message": {"content": content}}],
+            }).encode()
+            args = [
+                str(units), "-o", str(output),
+                "--env-file", str(root / ".env"),
+                "--cache-dir", str(root / "cache"),
+            ]
+            with patch("urllib.request.urlopen", return_value=response) as http:
+                self.assertEqual(main(["run", *args, "--config", str(config)]), 0)
+            request = http.call_args.args[0]
+            self.assertEqual(request.full_url, "http://127.0.0.1:3425/v1/chat/completions")
+            payload = json.loads(request.data)
+            self.assertEqual(payload["model"], "cursor/grok-4.7@500k")
+            self.assertEqual(payload["reasoning_effort"], "low")
+            self.assertNotIn("thinking", payload)
+            translated = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(translated["translation_reasoning_effort"], "low")
+            no_effort_config = root / "pipeline.toml"
+            no_effort_config.write_text(
+                config.read_text(encoding="utf-8").replace('reasoning_effort = "low"\n', ""),
+                encoding="utf-8",
+            )
+            self.assertEqual(main(["prepare", *args, "--config", str(no_effort_config)]), 0)
+            prepared = json.loads(output.read_text(encoding="utf-8"))
+            self.assertNotEqual(prepared["cache_key"], translated["translation_cache_key"])
+
     def test_prepare_is_network_free_and_contains_glossary(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

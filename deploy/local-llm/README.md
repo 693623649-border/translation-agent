@@ -20,15 +20,15 @@ vLLM 提供 OpenAI 兼容接口 `http://127.0.0.1:8010/v1`。
 
 | 阶段或入口 | 后端与配置 | 检查边界 |
 | --- | --- | --- |
-| `book_pipeline` 与产品 CLI 的正文翻译 | `pipeline.toml` 默认 `translation_profile = "deepseek_flash_magpie"`（magpie `127.0.0.1:3425/v1` 上的 `mistral/deepseek-v4-1-flash-1017`） | 当前段落机器检查，见下文 |
+| `book_pipeline` 与产品 CLI 的正文翻译 | `pipeline.toml` 默认 `translation_profile = "grok_magpie"`（magpie `127.0.0.1:3425/v1` 上的 `cursor/grok-4.7@500k`，推理强度 `low`） | 当前段落机器检查，见下文 |
 | EPUB 语义翻译 | `semantic_translation_runner` 及 Web 工作台读取翻译 profile | 语义单元、结构标记及回填检查，不等同于页级段落门 |
 | 知识库入库翻译 | `knowledge_base_cli translate-kb --provider local` | 使用独立的入库翻译检查 |
-| OCR 校勘 | 当前 `proofread_profile = "deepseek_flash_magpie"` | 修正 OCR，不承担翻译 |
+| OCR 校勘 | 当前 `proofread_profile = "grok_magpie"`，与翻译使用同一模型和推理强度 | 修正 OCR，不承担翻译 |
 | 扫描 OCR | 本地 PP-OCRv6 medium；候选复识按书稿计划配置 | 独立于翻译 profile |
 | 单书 RAG | 独立配置，智谱 `embedding-3` | 正式取证显式用 hybrid；缺向量时报告不可用 |
 
 需要完全离线时，把 `[pipeline]` 的 `translation_profile` / `proofread_profile` 改回
-`local_llm`，并按本文启动下面的 vLLM 容器。`deepseek_flash_magpie` 的 `provider`
+`local_llm`，并按本文启动下面的 vLLM 容器。`grok_magpie` 的 `provider`
 写的是 `local`：这个字段选择的是日译中标点门禁口径（`local` 允许译成中文标点），
 而不是实际网络位置——magpie 仍在回环地址上。
 
@@ -120,8 +120,8 @@ translation-agent run book/input.pdf -o outputs/input --source-mode text-pdf --c
 ```
 
 使用 DeepSeek 时提供 `DEEPSEEK_API_KEY`，也可选已有的 `deepseek_pro` profile。
-请求采用兼容的 chat/completions 结构；本地配置省略 DeepSeek 专有的
-`thinking` 与 `reasoning_effort`。provider、端点、模型和提示词版本进入缓存身份，
+请求采用兼容的 chat/completions 结构；`local_llm` 省略 `thinking` 和 `reasoning_effort`，
+`grok_magpie` 只发送 `reasoning_effort = "low"`。provider、端点、模型、提示词版本和推理设置进入缓存身份，
 两类后端的缓存不能混作同一次模型运行。
 
 正式发布层仍独立检查标点、检查点、结构与渲染；段落本地门通过不等于发布层通过，

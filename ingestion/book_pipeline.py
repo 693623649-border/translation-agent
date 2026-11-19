@@ -857,14 +857,13 @@ class DeepSeekClient(GlmClient):
 
 
 class LocalClient(DeepSeekClient):
-    """OpenAI-compatible client for a local vLLM endpoint (deploy/local-llm).
+    """OpenAI-compatible client for a local endpoint such as vLLM or magpie.
 
     Reuses the DeepSeek request/retry plumbing, but reports ``provider_name``
     as ``local`` so cache fingerprints never collide with the cloud DeepSeek
-    profile, and never sends DeepSeek-only payload fields (``thinking`` /
-    ``reasoning_effort``) that strict OpenAI-compatible servers reject.  A
-    credential is accepted for servers started with ``--api-key`` but is not
-    required: callers pass a placeholder when the endpoint is unauthenticated.
+    profile. The default payload omits ``thinking`` and ``reasoning_effort``;
+    a profile can opt in to ``reasoning_effort`` on gateways that support it.
+    Callers pass a placeholder credential when the endpoint is unauthenticated.
     """
 
     service_name = "LocalLLM"
@@ -5608,10 +5607,8 @@ def build_translation_client(
                 or DEFAULT_LOCAL_LLM_MODEL
             ),
             timeout=timeout,
-            # Cloud-only knobs stay in the profile identity; never forward
-            # them to a strict OpenAI-compatible server.
             thinking="omit",
-            reasoning_effort="",
+            reasoning_effort=profile.reasoning_effort if profile is not None else "",
             adapter_name=(profile.adapter if profile is not None else "openai-chat"),
             retries=1,
         )

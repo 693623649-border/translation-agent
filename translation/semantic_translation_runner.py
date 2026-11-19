@@ -174,6 +174,7 @@ def _batch_key(
     base_url: str = "",
     prompt_profile: str = RUNNER_VERSION,
     thinking: str = "disabled",
+    reasoning_effort: str = "",
     temperature: float = 0.0,
 ) -> str:
     payload = {
@@ -188,6 +189,8 @@ def _batch_key(
         "temperature": temperature,
         "glossary": glossary,
     }
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -249,6 +252,7 @@ def translate_units(
     base_url: str = "",
     prompt_profile: str = RUNNER_VERSION,
     thinking: str = "disabled",
+    reasoning_effort: str = "",
     temperature: float = 0.0,
     cache_dir: Path | None = None,
     request: Callable[[str], str] | None = None,
@@ -277,6 +281,7 @@ def translate_units(
             base_url=base_url,
             prompt_profile=prompt_profile,
             thinking=thinking,
+            reasoning_effort=reasoning_effort,
             temperature=temperature,
         )
     prepared = []
@@ -294,6 +299,7 @@ def translate_units(
                 "target_language": target_language,
                 "prompt_profile": prompt_profile,
                 "thinking": thinking,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
                 "temperature": temperature,
                 "prompt": prompt,
                 "cache_key": key,
@@ -418,6 +424,7 @@ def translate_units(
                         "translation_model": model,
                         "translation_prompt_profile": prompt_profile,
                         "translation_thinking": thinking,
+                        **({"translation_reasoning_effort": reasoning_effort} if reasoning_effort else {}),
                         "translation_temperature": temperature,
                         "translation_cache_key": current_key,
                     }
@@ -452,7 +459,17 @@ def translate_units(
     return {"status": "passed", "mode": "run", "unit_count": len(results), "batch_count": len(batches), "cache_hits": cache_hits, **totals, "elapsed_seconds": round(time.perf_counter() - started, 3), "output": str(output_path.resolve())}
 
 
-def _deepseek_request(*, api_key: str, base_url: str, model: str, timeout: int, thinking: str = "disabled", temperature: float = 0.0, max_tokens: int = 4096) -> Callable[[str], str]:
+def _deepseek_request(
+    *,
+    api_key: str,
+    base_url: str,
+    model: str,
+    timeout: int,
+    thinking: str = "disabled",
+    reasoning_effort: str = "",
+    temperature: float = 0.0,
+    max_tokens: int = 4096,
+) -> Callable[[str], str]:
     def request(prompt: str) -> str:
         payload: dict[str, Any] = {
             "model": model,
@@ -468,6 +485,8 @@ def _deepseek_request(*, api_key: str, base_url: str, model: str, timeout: int, 
         }
         if thinking != "omit":
             payload["thinking"] = {"type": thinking}
+        if reasoning_effort:
+            payload["reasoning_effort"] = reasoning_effort
         endpoint = f"{base_url.rstrip('/')}/chat/completions"
         http_request = urllib.request.Request(
             endpoint,
@@ -529,6 +548,9 @@ def main(argv: list[str] | None = None) -> int:
     if provider == "local" and not args.thinking:
         # Local OpenAI-compatible servers reject the DeepSeek ``thinking`` field.
         thinking = "omit"
+    reasoning_effort = (
+        profile.reasoning_effort if profile and provider == profile.provider == "local" else ""
+    )
     credential_env = args.api_key_env or (profile.credential_env if profile else (
         "LOCAL_LLM_API_KEY" if provider == "local" else "DEEPSEEK_API_KEY"
     ))
@@ -538,7 +560,15 @@ def main(argv: list[str] | None = None) -> int:
         api_key = os.getenv(credential_env, "")
         if not api_key and provider != "local":
             raise SystemExit(f"missing credential environment variable: {credential_env}")
-        request = _deepseek_request(api_key=api_key or "local", base_url=base_url, model=model, timeout=profile.timeout if profile else 120, thinking=thinking, temperature=args.temperature)
+        request = _deepseek_request(
+            api_key=api_key or "local",
+            base_url=base_url,
+            model=model,
+            timeout=profile.timeout if profile else 120,
+            thinking=thinking,
+            reasoning_effort=reasoning_effort,
+            temperature=args.temperature,
+        )
     result = translate_units(
         Path(args.units).expanduser(),
         Path(args.output).expanduser(),
@@ -549,6 +579,7 @@ def main(argv: list[str] | None = None) -> int:
         base_url=base_url,
         prompt_profile=prompt_profile,
         thinking=thinking,
+        reasoning_effort=reasoning_effort,
         temperature=args.temperature,
         cache_dir=Path(args.cache_dir).expanduser(),
         request=request,

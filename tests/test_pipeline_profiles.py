@@ -9,8 +9,10 @@ from orchestration.pipeline_profiles import ModelProfile, PipelineProfiles, load
 from ingestion.book_pipeline import (
     TRANSLATION_PROMPT_VERSION,
     build_parser,
+    build_proofread_client,
     build_translation_client,
     resolve_translation_api_key,
+    resolve_translation_identity,
 )
 
 
@@ -20,17 +22,13 @@ class PipelineProfileTests(unittest.TestCase):
         loaded = load_pipeline_profiles(config_path)
         translation = loaded.for_stage("translation")
         assert translation is not None
-        # Translation and proofreading both run on the loopback magpie gateway,
-        # because the account's cloud DeepSeek key no longer authenticates.
-        # The profile stays provider="local": that selects the relaxed
-        # Japanese->Chinese punctuation gate, which third-party flash models
-        # need (provider="deepseek" demands the Japanese glyphs verbatim).
-        self.assertEqual(translation.name, "deepseek_flash_magpie")
+        self.assertEqual(translation.name, "grok_magpie")
         self.assertEqual(translation.provider, "local")
         self.assertEqual(translation.thinking, "omit")
-        self.assertEqual(translation.model, "mistral/deepseek-v4-1-flash-1017")
+        self.assertEqual(translation.model, "cursor/grok-4.7@500k")
+        self.assertEqual(translation.reasoning_effort, "low")
         self.assertEqual(translation.base_url, "http://127.0.0.1:3425/v1")
-        self.assertEqual(loaded.proofread_profile, "deepseek_flash_magpie")
+        self.assertEqual(loaded.proofread_profile, "grok_magpie")
         self.assertEqual(loaded.for_stage("proofread"), translation)
         # The offline vLLM profile stays in the file as a one-line fallback.
         self.assertEqual(loaded.get("local_llm").base_url, "http://127.0.0.1:8010/v1")
@@ -45,6 +43,37 @@ class PipelineProfileTests(unittest.TestCase):
         flash = loaded.get("deepseek_flash")
         self.assertEqual(flash.provider, "deepseek")
         self.assertEqual(flash.thinking, "enabled")
+
+    def test_magpie_clients_send_configured_reasoning_effort(self) -> None:
+        config_path = Path(__file__).resolve().parents[1] / "pipeline.toml"
+        loaded = load_pipeline_profiles(config_path)
+        args = build_parser().parse_args(["book.pdf"])
+        for stage, build_client in (
+            ("translation", build_translation_client),
+            ("proofread", build_proofread_client),
+        ):
+            with self.subTest(stage=stage), patch.dict("os.environ", {}, clear=True):
+                options = {
+                    "glm_api_base": "https://unused.example.invalid",
+                    "profile": loaded.for_stage(stage),
+                }
+                client = build_client(args, **options)
+                assert client is not None
+                response = {"choices": [{"message": {"content": "ok"}}]}
+                with patch.object(client, "_post", return_value=response) as post:
+                    self.assertEqual(client.chat_text("sample", system="system"), "ok")
+                endpoint, payload = post.call_args.args
+                self.assertEqual(endpoint, "chat/completions")
+                self.assertEqual(payload["model"], "cursor/grok-4.7@500k")
+                self.assertEqual(payload["reasoning_effort"], "low")
+                self.assertNotIn("thinking", payload)
+                self.assertEqual(
+                    client.model_identity(
+                        target_language=args.target_language,
+                        prompt_version=TRANSLATION_PROMPT_VERSION,
+                    ),
+                    resolve_translation_identity(args, **options),
+                )
 
     def test_example_config_defaults_to_deepseek_flash(self) -> None:
         config_path = Path(__file__).resolve().parents[1] / "pipeline.example.toml"

@@ -1,7 +1,7 @@
 # 影印书编译 Agent
 
 把扫描 PDF、文字层 PDF 与 EPUB 整理为中文章节、出版物和可检索知识库。
-本分支的正文翻译使用 **Hy-MT2**，兼容 DeepSeek API；扫描 OCR、校勘和 RAG 向量服务分别配置。
+翻译和校勘后端由 `pipeline.toml` 配置；支持 magpie、离线 **Hy-MT2** 和 DeepSeek API。
 从输入到检索都保留来源与校验信息，翻译质量由用户对照原文判断。
 
 **处理顺序：准备环境 → 配置模型 → 导入 → 翻译与审校 → 发布 → 注册与向量 → 全局索引 → retrieve 与引文核验。**
@@ -20,7 +20,7 @@
 flowchart TB
     A[准备环境与阶段配置] --> B[选择输入模式并预览计划]
     B --> C[导入正文与来源结构]
-    C --> D[按需校勘与 Hy-MT2 翻译]
+    C --> D[按需校勘与翻译]
     D --> E[保留原文译文与用户审校]
     E --> F[编译候选产物与发布检查]
     F --> G[单书注册与 RAG 向量侧车]
@@ -57,15 +57,15 @@ Python 包安装不会提供 GPU 驱动、OCR 服务或翻译权重；对应服�
 
 | 阶段 | 当前配置 | 前置条件 |
 | --- | --- | --- |
-| 正文翻译 | `local_llm`，Hy-MT2 INT4 | 本地 vLLM 服务就绪 |
+| 翻译与 OCR 校勘 | `grok_magpie`，`cursor/grok-4.7@500k`，推理强度 `low` | magpie 网关 `http://127.0.0.1:3425/v1` 就绪 |
+| 离线正文翻译 | `local_llm`，Hy-MT2 INT4 | 本地 vLLM 服务就绪 |
 | DeepSeek API 兼容 | `deepseek_flash` / `deepseek_pro` | 显式选择 profile，提供 `DEEPSEEK_API_KEY` |
-| OCR 校勘 | 本地配置的 `proofread_profile = "deepseek_flash"` | 独立于翻译 profile |
 | 扫描 OCR | 本地 GPU PP-OCRv6 medium | 对应本地 OCR 环境与扫描任务配置 |
 | 目录解析 | `toc_profile` | 按任务与 profile 提供服务 |
 | RAG 向量 | 智谱 `embedding-3` | 注册与 hybrid 查询需要匹配的 embedding 配置 |
 
-本地 `pipeline.toml` 默认选择 `local_llm`；`pipeline.example.toml` 仍默认 DeepSeek。
-首次复制示例后需改选 `local_llm`，或在运行命令中显式传入 `--translation-profile local_llm`。
+本仓库的 `pipeline.toml` 默认选择 `grok_magpie`；`pipeline.example.toml` 默认选择 DeepSeek。
+按 `AGENTS.md` 执行入库正文翻译时，显式传入 `--translation-profile local_llm`。
 本地失败不会自动转用云端；兼容 DeepSeek 指保留显式切换能力。
 
 Hy-MT2 检查点为 `Intel/Hy-MT2-30B-A3B-int4-AutoRound`，API 地址为
