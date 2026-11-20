@@ -171,7 +171,7 @@ def _run(args):
     elif stage == "publish":
         require(state["reconstructed"], "Fresh successful reconstruction receipt required")
         from tools.kb_ingest_plugin.kb_ingest import ingest_source
-        result = ingest_source(workspace / "source.md", output_dir=workspace, title=manifest["title"], author=manifest["author"], chunk_chars=read(workspace / "reconstruction-plan.json").get("chunk_chars", 2400))
+        result = ingest_source(workspace / "source.md", output_dir=workspace, title=manifest["title"], author=manifest["author"], chunk_chars=read(workspace / "reconstruction-plan.json").get("chunk_chars", 2400), strip_running_titles=False)
         require(result.get("ok") is True, "Publisher fidelity/language gate failed")
         corpus_gate(workspace)
         manifest["published"] = dict(artifact_sha256=snapshot(workspace)[0]["artifact_sha256"])

@@ -97,6 +97,22 @@ def validate_plan(plan, count):
     return {o["pdf_page"]: o for o in overrides}, budget
 
 
+
+def order_body(body, override):
+    split = override.get("column_split_x")
+    bottom = override.get("column_bottom_y")
+    if split is None and bottom is None:
+        body.sort(key=lambda row: (row["y"], row["x"]))
+        return body
+    require(type(split) in (int, float) and type(bottom) in (int, float) and split > 0 and bottom > 0, "column_split_x and column_bottom_y must both be positive numbers")
+    columns = [row for row in body if row["y"] < bottom]
+    rest = [row for row in body if row["y"] >= bottom]
+    left = sorted((row for row in columns if row["x"] < split), key=lambda row: (row["y"], row["x"]))
+    right = sorted((row for row in columns if row["x"] >= split), key=lambda row: (row["y"], row["x"]))
+    rest.sort(key=lambda row: (row["y"], row["x"]))
+    return left + right + rest
+
+
 def reconstruct(workspace, manifest, plan, review, plan_sha, records, ocr_sha, low):
     from publication.docx_translation import needs_translation
     overrides, budget = validate_plan(plan, manifest["page_count"])
@@ -152,7 +168,7 @@ def reconstruct(workspace, manifest, plan, review, plan_sha, records, ocr_sha, l
                 require(text.strip(), "Empty body line requires explicit exclusion decision")
                 kind = "diagram" if index in sets["diagram_line_indices"] else "heading" if index in sets["heading_line_indices"] else "body"
                 body.append(dict(text=text, x=x, y=y, right=right, bottom=bottom, height=bottom-y, kind=kind, forced=index in sets["paragraph_start_line_indices"], refs=[dict(pdf_page=page, line_index=index)]))
-            body.sort(key=lambda r: (r["y"], r["x"]))
+            body = order_body(body, override)
             require(body, f"Included page {page} has no body lines; classify explicitly as excluded")
             median = statistics.median(r["height"] for r in body)
             merged = []
@@ -162,7 +178,7 @@ def reconstruct(workspace, manifest, plan, review, plan_sha, records, ocr_sha, l
                     pieces = prev.setdefault("pieces", [(prev["x"], prev["right"], prev["text"])])
                     pieces.append((row["x"], row["right"], row["text"]))
                     pieces.sort()
-                    require(all(b[0] >= a[1] - median*.3 for a, b in zip(pieces, pieces[1:])), "Overlapping OCR fragments need source repair")
+                    require(all(b[0] >= a[1] - median*.3 for a, b in zip(pieces, pieces[1:])), f"Overlapping OCR fragments on page {page} need source repair")
                     prev["text"] = ""
                     for _, _, part in pieces: prev["text"] = join(prev["text"], part)
                     prev["x"], prev["right"] = pieces[0][0], max(p[1] for p in pieces)
@@ -200,7 +216,7 @@ def reconstruct(workspace, manifest, plan, review, plan_sha, records, ocr_sha, l
         text = paragraph["text"]
         require(len(text) <= budget, "Paragraph exceeds chunk budget; raise reviewed budget without splitting original paragraph")
         require(not re.search(r"[□�]|\[\s*\]|<\/?(?:think|analysis)>|作为(?:一个)?AI|以下是.*(?:整理|识别)结果", text, re.I), "Unknown glyph, empty note marker or model trace remains")
-        require(not needs_translation(text), "Foreign prose paragraph requires reviewed handling")
+        require(paragraph["kind"] == "diagram" or not needs_translation(text) or re.search(r"[\u4e00-\u9fff]", text), "Foreign prose paragraph requires reviewed handling")
         require(not text.startswith(("#", "```")), "Markdown control prefix requires source-specific adapter")
         paragraph["paragraph_id"]=digest(dict(source=manifest["source_sha256"],section=paragraph["section_id"],lines=paragraph["source_lines"]))
         paragraph["pdf_pages"]=list(dict.fromkeys(r["pdf_page"] for r in paragraph["source_lines"]))

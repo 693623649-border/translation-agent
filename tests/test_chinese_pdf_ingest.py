@@ -304,5 +304,41 @@ class ChineseIngestTests(unittest.TestCase):
         self.assertFalse(v.snapshot(self.ws)[0]['registration_current'])
 
 
+    def test_parallel_columns_read_left_then_right_before_shared_tail(self):
+        self.populate()
+        path=self.ws/'pages/page_0001.json'
+        record=json.loads(path.read_text(encoding='utf-8'))
+        rows=[
+            dict(text='左栏第一行讨论国家。',score=.99,box=[80,100,480,125]),
+            dict(text='右栏第一行讨论君主。',score=.99,box=[560,102,940,127]),
+            dict(text='左栏第二行继续国家。',score=.99,box=[80,140,480,165]),
+            dict(text='右栏第二行继续君主。',score=.99,box=[560,142,940,167]),
+            dict(text='两栏结束后的共同正文。',score=.99,box=[80,260,940,285]),
+        ]
+        record['text']='\n'.join(row['text'] for row in rows)
+        record['notes']=json.dumps(dict(lines=rows,ordering_version=3,reading_direction='horizontal'))
+        v.write(path,record)
+        self.plan['page_overrides'][0].update(note_boundary_y=None,column_split_x=520,column_bottom_y=200)
+        self.review();self.run_stage('reconstruct')
+        paragraphs=[json.loads(line) for line in (self.ws/'正文段落.jsonl').read_text(encoding='utf-8').splitlines()]
+        page_one=[item['text'] for item in paragraphs if 1 in item['pdf_pages']]
+        self.assertEqual(page_one[0],'左栏第一行讨论国家。左栏第二行继续国家。'); self.assertEqual(page_one[1],'右栏第一行讨论君主。右栏第二行继续君主。'); self.assertTrue(page_one[2].startswith('两栏结束后的共同正文。'))
+
+    def test_bilingual_quotation_stays_when_chinese_is_present(self):
+        self.populate('原文说明：status quo〔現状〕并不构成新的命题。')
+        self.run_stage('reconstruct')
+        self.assertIn('status quo', (self.ws/'source.md').read_text(encoding='utf-8'))
+
+    def test_pure_foreign_diagram_is_kept_but_body_is_blocked(self):
+        self.populate('ZUR KRITIK DER RECHTSPHILOSOPHIE')
+        self.plan['page_overrides'][1]['paragraph_start_line_indices']=[1]
+        self.review()
+        with self.assertRaisesRegex(ValueError,'Foreign prose'):
+            self.run_stage('reconstruct')
+        self.plan['page_overrides'][0]['diagram_line_indices']=[1]
+        self.review()
+        self.run_stage('reconstruct')
+        self.assertIn('ZUR KRITIK', (self.ws/'source.md').read_text(encoding='utf-8'))
+
 if __name__ == "__main__":
     unittest.main()

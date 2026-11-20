@@ -1332,7 +1332,9 @@ def _splits_sentence(previous: str, following: str) -> bool:
         return False
     if left.endswith(tuple(_TERMINAL)):
         return False
-    if left.endswith(("-", "—", "…", "/")):
+    if left.endswith(("-", "—", "…", "/", ".")):
+        return False
+    if right[0] in ".·" and (right[1:2].isdigit() or "…" in right[:4] or (right[1:2] == " " and any(ch.isdigit() for ch in right[2:6]))):
         return False
     return right[0] in _CONTINUATION_START
 
@@ -1963,6 +1965,7 @@ def ingest_source(
     allow_line_breaks: bool = False,
     word: bool = True,
     chunk_chars: int = CHUNK_CHARS,
+    strip_running_titles: bool | None = None,
 ) -> dict[str, Any]:
     """Ingest one source file into a knowledge base and a verified Chinese Word.
 
@@ -2074,7 +2077,7 @@ def ingest_source(
             # EPUB spine documents carry no page furniture; their front matter
             # legitimately repeats the book title, so the OCR running-title
             # heuristic must not delete it. Other adapters keep the strip step.
-            strip_running_titles=adapter != "epub-spine",
+            strip_running_titles=(adapter != "epub-spine") if strip_running_titles is None else strip_running_titles,
         )
         fidelity = verify_word_document(
             docx_path,
