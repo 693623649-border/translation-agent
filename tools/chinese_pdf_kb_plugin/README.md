@@ -9,8 +9,12 @@
 | `zh_pdf_status` | 检查页覆盖、几何记录、来源与各阶段当前有效性；检查结果不代表阅读质量 |
 | `zh_pdf_run` | 运行 `ocr / reconstruct / publish / verify / register` |
 
-OCR 需精确的 `pages` 数组，每次最多 100 页。后续阶段使用经源图核验的 `plan_file` 与
-`source_review_file`；注册还需当前实际渲染的 `layout_review_file`。接口与证据格式见
+`zh_pdf_status` 与 `zh_pdf_run` 默认不输出全书 `geometry_review`（可传 `include_geometry: true`
+或 `geometry_pages: [...]` 按需拉取）。OCR 需精确的 `pages` 数组，每次最多 100 页；直接命令行
+`reader_ingest.py` 还提供 `prepare / status / ocr / draft-plan / check / run / build` 子命令：
+`ocr --all-missing` 按最多 100 页自动分批并用 `.manifest.lock` 保护清单并发写入，`draft-plan`
+生成采用 `page_defaults` + 例外 `page_overrides` 的审阅草案，`check` 一次汇总全书阻断项，
+`build` 在 `check` 通过后依次执行 `reconstruct -> publish -> verify`。接口与证据格式见
 [工具契约](../../skills/chinese-pdf-body-kb/references/tool-contract.md)。
 
 原始 OCR 不被正文清洗覆盖。规范知识库保持五字段，段落定位、注释、排除材料与清洗记录分别落盘。

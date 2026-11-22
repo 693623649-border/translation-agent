@@ -96,7 +96,11 @@ export async function apply(ctx, config = {}) {
       title: { type: 'string', required: true, description: '核对后的书名，不使用下载站文件名。' },
       author: { type: 'string', required: true, description: '核对后的作者。' },
     }],
-    ['status', '检查本书进度、缺失页、源文件新鲜度和验收证据。', { workspace }],
+    ['status', '检查本书进度、缺失页、源文件新鲜度和验收证据。', {
+      workspace,
+      include_geometry: { type: 'boolean', description: '是否返回全书行级几何坐标（默认 false 以缩小输出）。' },
+      geometry_pages: { type: 'array', items: { type: 'integer' }, description: '可选：仅返回指定 PDF 页的行级几何坐标。' },
+    }],
     ['run', '分阶段 OCR、原文分段重建、出版、质量核验或单书入库；门禁失败会阻止后续阶段。', {
       workspace, stage: { type: 'string', required: true, enum: ['ocr', 'reconstruct', 'publish', 'verify', 'register'] },
       pages: { type: 'array', items: { type: 'integer' }, description: 'OCR 必填：精确 PDF 页码列表，从 1 开始；不能扩展为首尾区间。' },
@@ -118,7 +122,11 @@ export async function apply(ctx, config = {}) {
         for (const [key, schema] of Object.entries(parameters)) {
           if (schema.required && args[key] === undefined) throw new Error(`${key} is required`)
           if (args[key] !== undefined && schema.type === 'string' && (typeof args[key] !== 'string' || !args[key].trim())) throw new Error(`${key} must be a nonempty string`)
+          if (args[key] !== undefined && schema.type === 'boolean' && typeof args[key] !== 'boolean') throw new Error(`${key} must be a boolean`)
           if (schema.enum && !schema.enum.includes(args[key])) throw new Error(`${key} must be one of ${schema.enum.join(', ')}`)
+        }
+        if (command === 'status' && args.geometry_pages !== undefined) {
+          if (!Array.isArray(args.geometry_pages) || !args.geometry_pages.length || args.geometry_pages.some(page => !Number.isInteger(page) || page < 1) || new Set(args.geometry_pages).size !== args.geometry_pages.length) throw new Error('geometry_pages must be a nonempty list of unique positive integers')
         }
         if (command === 'run' && (args.stage === 'ocr' || args.pages !== undefined)) {
           if (!Array.isArray(args.pages) || !args.pages.length || args.pages.some(page => !Number.isInteger(page) || page < 1) || new Set(args.pages).size !== args.pages.length) throw new Error('pages must be a nonempty list of unique positive integers')

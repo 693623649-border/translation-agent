@@ -340,5 +340,151 @@ class ChineseIngestTests(unittest.TestCase):
         self.run_stage('reconstruct')
         self.assertIn('ZUR KRITIK', (self.ws/'source.md').read_text(encoding='utf-8'))
 
+    def test_lint_plan_collects_all_issues_across_book_without_stopping(self):
+        self.populate()
+        page_one = self.ws / 'pages/page_0001.json'
+        record_one = json.loads(page_one.read_text(encoding='utf-8'))
+        rows_one = [
+            dict(text='左碎片', score=.99, box=[100, 100, 260, 125]),
+            dict(text='重叠碎片', score=.99, box=[200, 101, 360, 126]),
+            dict(text='含未知字符□的正文。', score=.99, box=[80, 180, 700, 205]),
+        ]
+        record_one['text'] = '\n'.join(row['text'] for row in rows_one)
+        record_one['notes'] = json.dumps(dict(lines=rows_one, ordering_version=3, reading_direction='horizontal'))
+        v.write(page_one, record_one)
+        page_two = self.ws / 'pages/page_0002.json'
+        record_two = json.loads(page_two.read_text(encoding='utf-8'))
+        rows_two = [
+            dict(text='PURE FOREIGN PROSE LINE', score=.99, box=[80, 100, 700, 125]),
+            dict(text='# 非法标题前缀', score=.99, box=[80, 180, 500, 205]),
+        ]
+        record_two['text'] = '\n'.join(row['text'] for row in rows_two)
+        record_two['notes'] = json.dumps(dict(lines=rows_two, ordering_version=3, reading_direction='horizontal'))
+        v.write(page_two, record_two)
+        self.plan['page_overrides'][0].update(header_bottom_y=0, note_boundary_y=None, paragraph_start_line_indices=[2])
+        self.plan['page_overrides'][1].update(header_bottom_y=0, note_boundary_y=None, paragraph_start_line_indices=[0, 1])
+        v.write(self.ws / 'reconstruction-plan.json', self.plan)
+        report = v.check_workspace(dict(workspace=str(self.ws)))
+        self.assertEqual(report['status'], 'blocked')
+        self.assertFalse(report['ok'])
+        codes = {item['code'] for item in report['issues']}
+        self.assertTrue({'overlap_fragments', 'unknown_glyph', 'foreign_prose', 'markdown_prefix'}.issubset(codes))
+
+    def test_page_defaults_patterns_and_range_reviews_keep_full_auditability(self):
+        self.populate()
+        page_one = self.ws / 'pages/page_0001.json'
+        record_one = json.loads(page_one.read_text(encoding='utf-8'))
+        rows_one = [
+            dict(text='页眉', score=.90, box=[20, 10, 80, 30]),
+            dict(text='正文第一句。', score=.92, box=[50, 100, 850, 125]),
+            dict(text='12', score=.99, box=[480, 1300, 520, 1325]),
+            dict(text='PDF created with pdfFactory Pro trial version', score=.85, box=[50, 1350, 800, 1375]),
+        ]
+        record_one['text'] = '\n'.join(row['text'] for row in rows_one)
+        record_one['notes'] = json.dumps(dict(lines=rows_one, ordering_version=3, reading_direction='horizontal'))
+        v.write(page_one, record_one)
+        compact_plan = dict(
+            sections=[dict(id='chapter', title='第一章', pdf_pages=[1, 2])],
+            excluded_pages=[],
+            page_defaults=dict(
+                header_bottom_y=40,
+                note_boundary_y=None,
+                footer_page_number_min_y=1280,
+                exclude_patterns=[dict(pattern=r'pdfFactory', reason='页脚水印排除')],
+                note='默认单栏无页下注，规则排除水印与页码',
+            ),
+            page_overrides=[dict(pdf_page=2, note_boundary_y=1100, note='第2页含页下注')],
+        )
+        v.write(self.ws / 'reconstruction-plan.json', compact_plan)
+        state = v.snapshot(self.ws, include_geometry=False)[0]
+        v.write(
+            self.ws / 'source-review.json',
+            dict(
+                source_sha256=state['source_sha256'],
+                plan_sha256=v.sha(self.ws / 'reconstruction-plan.json'),
+                ocr_sha256=state['ocr_sha256'],
+                reviewer='fixture',
+                note='范围抽查复核',
+                checked_pages=[dict(start_page=1, end_page=2, note='核对全部两页版式与水印')],
+                excluded_low_confidence_note='低分页眉与 pdfFactory 水印已按规则归档',
+                low_confidence_lines=[dict(pdf_page=1, line_indices=[1], note='核对正文第一句无误')],
+            ),
+        )
+        res = self.run_stage('reconstruct')
+        self.assertTrue(res['state']['reconstructed'])
+        source_md = (self.ws / 'source.md').read_text(encoding='utf-8')
+        self.assertIn('正文第一句。', source_md)
+        self.assertNotIn('pdfFactory', source_md)
+        self.assertNotIn('注释', source_md)
+        archived = [json.loads(line) for line in (self.ws / 'archive/非正文材料.jsonl').read_text(encoding='utf-8').splitlines()]
+        archived_roles = {item['role'] for item in archived}
+        self.assertTrue({'excluded-pattern', 'page-number', 'header'}.issubset(archived_roles))
+        with self.assertRaisesRegex(ValueError, 'exact page coverage'):
+            v.evidence([dict(start_page=1, end_page=1, note='only one')], range(1, 3), 'check')
+
+    def test_status_and_run_omit_geometry_by_default_and_support_partial_pages(self):
+        self.populate()
+        slim_status = v.dispatch(dict(command='status', args=dict(workspace=str(self.ws))))
+        self.assertFalse(slim_status['geometry_included'])
+        self.assertNotIn('geometry_review', slim_status)
+        self.assertEqual(slim_status['geometry_summary']['page_count'], 2)
+        partial = v.dispatch(dict(command='status', args=dict(workspace=str(self.ws), geometry_pages=[2])))
+        self.assertTrue(partial['geometry_included'])
+        self.assertEqual([item['pdf_page'] for item in partial['geometry_review']], [2])
+        run_result = self.run_stage('reconstruct')
+        self.assertFalse(run_result['state']['geometry_included'])
+        self.assertNotIn('geometry_review', run_result['state'])
+
+    def test_publish_failure_surfaces_structured_gate_details(self):
+        self.populate()
+        self.run_stage('reconstruct')
+        fake_failure = dict(
+            ok=False,
+            error='docx fidelity failed',
+            docx_fidelity=dict(issues=[dict(code='docx_sentence_split', message='1 处断句')]),
+        )
+        with patch('tools.kb_ingest_plugin.kb_ingest.ingest_source', return_value=fake_failure):
+            with self.assertRaises(v.StageGateError) as ctx:
+                self.run_stage('publish')
+        self.assertIn('docx_sentence_split', str(ctx.exception))
+        self.assertEqual(ctx.exception.details['issue_count'], 1)
+
+    def test_concurrent_ocr_batches_preserve_all_jobs_and_page_images(self):
+        import time
+        def fake_execute(command, timeout):
+            work_dir = Path(command[command.index('--work-dir') + 1])
+            start_page = int(command[command.index('--start-page') + 1])
+            end_page = int(command[command.index('--end-page') + 1])
+            (work_dir / 'images').mkdir(parents=True, exist_ok=True)
+            v.write(work_dir / 'local_paddleocr_job.json', dict(source_pdf=dict(sha256=v.sha(self.source))))
+            time.sleep(0.05 if start_page == 1 else 0.01)
+            for page_num in range(start_page, end_page + 1):
+                Image.new('RGB', (800, 1200), 'white').save(work_dir / 'images' / f'page_{page_num:04d}.jpg')
+                lines = [dict(text=f'第{page_num}页正文。', score=.99, box=[50, 100, 600, 125])]
+                save_page_record(self.ws, PageRecord(page_num, lines[0]['text'], notes=json.dumps(dict(reading_direction='horizontal', ordering_version=3, lines=lines))))
+        with patch.object(v, 'execute', side_effect=fake_execute):
+            outcome = v.run_ocr_batches(self.ws, [1, 2], batch_size=1, workers=2)
+        self.assertEqual(outcome['status'], 'passed')
+        self.assertEqual(outcome['batches'], 2)
+        manifest = v.read(self.ws / v.MANIFEST)
+        self.assertEqual(len(manifest['ocr_jobs']), 2)
+        self.assertEqual(sorted(manifest['page_images'].keys()), ['1', '2'])
+        self.assertEqual(outcome['state']['ocr_pages'], [1, 2])
+
+    def test_cli_subcommands_draft_check_and_build(self):
+        self.populate()
+        self.assertEqual(v.parse_pages_spec('2, 1', 5), [1, 2])
+        self.assertEqual(v.parse_pages_spec('1-2,5', 5), [1, 2, 5])
+        self.assertEqual(v.chunk_pages([1, 2, 5], 5, batch_size=2), [[1, 2], [5]])
+        with self.assertRaises(ValueError):
+            v.parse_pages_spec('1,1', 5)
+        drafted = v.draft_workspace_plan(dict(workspace=str(self.ws)))
+        self.assertEqual(drafted['status'], 'drafted')
+        self.assertTrue((self.ws / 'reconstruction-plan.draft.json').is_file())
+        self.assertTrue(drafted['diagnostics']['ok'])
+        built = v.build_workspace(dict(workspace=str(self.ws), skip_verify=True))
+        self.assertEqual(built['stages'], ['reconstruct', 'publish'])
+        self.assertTrue(built['state']['published'])
+
 if __name__ == "__main__":
     unittest.main()

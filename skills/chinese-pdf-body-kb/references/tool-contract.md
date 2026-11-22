@@ -9,8 +9,9 @@ Windows 使用 UTF-8，避免控制台代码页破坏路径、题名及作者。
 | 命令 / DSH 工具 | 必填参数 | 说明 |
 | --- | --- | --- |
 | `prepare` / `zh_pdf_prepare` | `source,workspace,title,author` | 新建独立工作区并记录源 PDF 摘要与页数；同源同身份可重入 |
-| `status` / `zh_pdf_status` | `workspace` | 读取当前证据、缺项、摘要与回执有效性；不产生人工审阅结论 |
+| `status` / `zh_pdf_status` | `workspace` | 读取当前证据、缺项、摘要与回执有效性；默认不含 `geometry_review`，可传 `include_geometry` 或 `geometry_pages` 按需读取 |
 | `run` / `zh_pdf_run` | `workspace,stage` | `stage` 是 `ocr,reconstruct,publish,verify,register` 之一 |
+| `check` / `draft-plan` / `build` (CLI) | `workspace` | 直接命令行分别提供全书聚合预检、默认规则草案生成与 `check -> reconstruct -> publish -> verify` 串行构建；`ocr --all-missing` 自动按 100 页分批并加清单文件锁 |
 
 `run` 可给 `plan_file,source_review_file,layout_review_file`，均为文件路径。
 默认计划与源审阅在工作区 `reconstruction-plan.json` 和 `source-review.json`。
@@ -40,7 +41,14 @@ Windows 使用 UTF-8，避免控制台代码页破坏路径、题名及作者。
 
 每个 PDF 页在 `sections[].pdf_pages` 与 `excluded_pages` 中恰好出现一次。
 正文页数组就是逻辑阅读顺序，可保留经核验的倒序修复；不得根据 OCR 相似标题自动调整整书顺序。
-各正文页显式给出 `note_boundary_y` 与 `header_bottom_y`，单位为对应 OCR 源图的像素。
+可提供书籍级 `page_defaults`（包含 `note_boundary_y`、`header_bottom_y`、`note` 以及可选的
+`exclude_patterns` / `footer_page_number_min_y` / 页缘噪声规则），此时 `page_overrides` 仅需列出
+偏离默认值的例外页；省略 `page_defaults` 时仍要求每页正文显式出现在 `page_overrides` 中。
+按规则排除的水印、页码与边角噪声同样逐行记入 `audit/cleaning-ledger.jsonl` 与 `archive/非正文材料.jsonl`。
+`source-review.json` 的 `checked_pages` 与 `layout-review.json` 的 `pages` 均支持单页 `pdf_page`、
+区间 `start_page`/`end_page` 或 `pdf_pages` 列表，并仍强制无重复、无遗漏覆盖全部页；若源审阅提供
+`excluded_low_confidence_note`，被显式归档的非正文低分行由该说明覆盖，正文低分行仍须逐条或按页
+`line_indices` 核验。
 无页下注用 `null`；页边界、隔线和图示判读须依源图，不复制其他书的固定坐标。
 
 ```json
