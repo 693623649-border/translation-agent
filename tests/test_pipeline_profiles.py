@@ -22,13 +22,13 @@ class PipelineProfileTests(unittest.TestCase):
         loaded = load_pipeline_profiles(config_path)
         translation = loaded.for_stage("translation")
         assert translation is not None
-        self.assertEqual(translation.name, "grok_magpie")
+        self.assertEqual(translation.name, "deepseek_magpie")
         self.assertEqual(translation.provider, "local")
         self.assertEqual(translation.thinking, "omit")
-        self.assertEqual(translation.model, "cursor/grok-4.7@500k")
-        self.assertEqual(translation.reasoning_effort, "low")
+        self.assertEqual(translation.model, "group/deepseek")
+        self.assertEqual(translation.reasoning_effort, "high")
         self.assertEqual(translation.base_url, "http://127.0.0.1:3425/v1")
-        self.assertEqual(loaded.proofread_profile, "grok_magpie")
+        self.assertEqual(loaded.proofread_profile, "deepseek_magpie")
         self.assertEqual(loaded.for_stage("proofread"), translation)
         # The offline vLLM profile stays in the file as a one-line fallback.
         self.assertEqual(loaded.get("local_llm").base_url, "http://127.0.0.1:8010/v1")
@@ -64,8 +64,8 @@ class PipelineProfileTests(unittest.TestCase):
                     self.assertEqual(client.chat_text("sample", system="system"), "ok")
                 endpoint, payload = post.call_args.args
                 self.assertEqual(endpoint, "chat/completions")
-                self.assertEqual(payload["model"], "cursor/grok-4.7@500k")
-                self.assertEqual(payload["reasoning_effort"], "low")
+                self.assertEqual(payload["model"], "group/deepseek")
+                self.assertEqual(payload["reasoning_effort"], "high")
                 self.assertNotIn("thinking", payload)
                 self.assertEqual(
                     client.model_identity(

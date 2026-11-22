@@ -11,7 +11,7 @@
 | 外文 PDF / EPUB | 文字层或 EPUB 先提取，扫描件才走本地 PP-OCRv6；正文按入库规则用 `local_llm`。竖排日文由 `jp_vertical_*` 分阶段执行 | 不把整本送去复识或重译；只重试失败单元和上下文指纹已变的邻页。 |
 
 PDF 模式、书名、作者在开始时确认。只需要单书可检索时，不把全库 `sync` 放到交付前。正式检索仍用 hybrid；源摘要、OCR 模型、译文提供者或所需指纹不匹配时，不能为了命中缓存续用旧工作区。
-日语、英语分阶段工具的翻译命令读取 `config` 中的默认翻译 profile。按项目规则使用 `local_llm` 入库时，传入选择了这个 profile 的配置；`grok_magpie` 的 `provider` 字段也是 `local`，仅凭该字段不能分辨实际模型。
+日语、英语分阶段工具的翻译命令读取 `config` 中的默认翻译 profile。按项目规则使用 `local_llm` 入库时，传入选择了这个 profile 的配置；`deepseek_magpie` 的 `provider` 字段也是 `local`，仅凭该字段不能分辨实际路由。
 
 ## 两本实书的时间花在哪里
 

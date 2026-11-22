@@ -59,14 +59,14 @@ Python 包安装不会提供 GPU 驱动、OCR 服务或翻译权重；对应服�
 
 | 阶段 | 当前配置 | 前置条件 |
 | --- | --- | --- |
-| 翻译与 OCR 校勘 | `grok_magpie`，`cursor/grok-4.7@500k`，推理强度 `low` | magpie 网关 `http://127.0.0.1:3425/v1` 就绪 |
+| 翻译与 OCR 校勘 | `deepseek_magpie`，`group/deepseek` routing group，推理强度 `high` | magpie 网关 `http://127.0.0.1:3425/v1` 就绪 |
 | 离线正文翻译 | `local_llm`，Hy-MT2 INT4 | 本地 vLLM 服务就绪 |
 | DeepSeek API 兼容 | `deepseek_flash` / `deepseek_pro` | 显式选择 profile，提供 `DEEPSEEK_API_KEY` |
 | 扫描 OCR | 本地 GPU PP-OCRv6 medium | 对应本地 OCR 环境与扫描任务配置 |
 | 目录解析 | `toc_profile` | 按任务与 profile 提供服务 |
 | RAG 向量 | 智谱 `embedding-3` | 注册与 hybrid 查询需要匹配的 embedding 配置 |
 
-本仓库的 `pipeline.toml` 默认选择 `grok_magpie`；`pipeline.example.toml` 默认选择 DeepSeek。
+本仓库的 `pipeline.toml` 默认选择 `deepseek_magpie`；`pipeline.example.toml` 默认选择 DeepSeek。
 按 `AGENTS.md` 执行入库正文翻译时，显式传入 `--translation-profile local_llm`。
 本地失败不会自动转用云端；兼容 DeepSeek 指保留显式切换能力。
 

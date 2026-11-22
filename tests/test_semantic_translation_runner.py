@@ -55,14 +55,14 @@ class SemanticTranslationRunnerTests(unittest.TestCase):
             request = http.call_args.args[0]
             self.assertEqual(request.full_url, "http://127.0.0.1:3425/v1/chat/completions")
             payload = json.loads(request.data)
-            self.assertEqual(payload["model"], "cursor/grok-4.7@500k")
-            self.assertEqual(payload["reasoning_effort"], "low")
+            self.assertEqual(payload["model"], "group/deepseek")
+            self.assertEqual(payload["reasoning_effort"], "high")
             self.assertNotIn("thinking", payload)
             translated = json.loads(output.read_text(encoding="utf-8"))
-            self.assertEqual(translated["translation_reasoning_effort"], "low")
+            self.assertEqual(translated["translation_reasoning_effort"], "high")
             no_effort_config = root / "pipeline.toml"
             no_effort_config.write_text(
-                config.read_text(encoding="utf-8").replace('reasoning_effort = "low"\n', ""),
+                config.read_text(encoding="utf-8").replace('reasoning_effort = "high"\n', ""),
                 encoding="utf-8",
             )
             self.assertEqual(main(["prepare", *args, "--config", str(no_effort_config)]), 0)

@@ -35,23 +35,23 @@ concurrency = 16
 thinking = "omit"
 
 # provider = "local" 保留现有日译中标点门禁：保留引号字形，其余标点允许中文写法。
-[profiles.grok_magpie]
+[profiles.deepseek_magpie]
 adapter = "openai-chat"
 provider = "local"
 base_url = "http://127.0.0.1:3425/v1"
-model = "cursor/grok-4.7@500k"
+model = "group/deepseek"
 # magpie 不校验鉴权，但 HTTP 层总要带一个 Authorization 头。
 credential_env = "MAGPIE_API_KEY"
 timeout = 600
 concurrency = 16
 thinking = "omit"
-reasoning_effort = "low"
+reasoning_effort = "high"
 
 [pipeline]
 ocr_profile = "paddleocr_local"
 # 本地 vLLM 仍在：[profiles.local_llm] 保留，需要离线时把这里改回 "local_llm"。
-translation_profile = "grok_magpie"
-proofread_profile = "grok_magpie"
+translation_profile = "deepseek_magpie"
+proofread_profile = "deepseek_magpie"
 
 # 可选：中文读者产物落盘前的语义合理度抽检（默认关闭）。
 # 先启动 chinese-ime-lm 的 api_server.py；开启后 Word/EPUB/知识库发布前会读取
