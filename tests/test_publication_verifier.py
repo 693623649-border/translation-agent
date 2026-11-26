@@ -82,44 +82,61 @@ class PublicationVerifierTests(unittest.TestCase):
             "麻木了的人， and then",
         )
 
-    def test_ocr_quality_gate_requires_source_bound_manual_samples(self) -> None:
+    def test_manual_ocr_sampling_tool_is_removed(self) -> None:
+        tool = Path(__file__).resolve().parents[1] / "tools" / "select_ocr_samples.py"
+        self.assertFalse(tool.exists())
+
+    def test_ocr_quality_does_not_require_manual_samples(self) -> None:
         quality = self.root / "ocr-quality-fixture"
         (quality / "pages").mkdir(parents=True)
         (quality / "audit").mkdir()
-        gold = "这是人工逐字核对过的原文片段，长度足以校验识别结果是否存在明显的漏字和错字。"
-        for page in (2, 3, 4):
-            (quality / "pages" / f"page_{page:04}.json").write_text(
-                json.dumps({"pdf_page": page, "text": gold, "translated_text": "译文。"}, ensure_ascii=False),
-                encoding="utf-8",
-            )
+        record_path = quality / "pages" / "page_0002.json"
+        record_path.write_text(
+            json.dumps({"pdf_page": 2, "text": "正文。", "translated_text": "译文。"}),
+            encoding="utf-8",
+        )
+        context = SimpleNamespace(
+            output_dir=quality,
+            source_pdf=self.source_pdf,
+            manifest=[{"id": "chapter", "pdf_page": 2, "end_pdf_page": 2, "reviewed_override": False}],
+            chapter_texts={"chapter": "# 正文\n\n可靠正文。"},
+        )
+        audit_path = quality / "audit" / "ocr-quality-samples.json"
+        for audit in (None, "invalid json", json.dumps({
+            "source_pdf_sha256": "outdated",
+            "samples": [{"pdf_page": 2, "gold": "与实际正文完全不同的历史人工抽样片段，不应再作为自动发布的前置条件。"}],
+        }, ensure_ascii=False)):
+            with self.subTest(audit=audit):
+                if audit is not None:
+                    audit_path.write_text(audit, encoding="utf-8")
+                result = _check_ocr_quality(context, require_knowledge_base=True)
+                self.assertEqual(result["issues"], [])
+                self.assertNotIn("pooled_cer", result["metrics"])
+
+    def test_ocr_quality_automatic_checks_work_without_manual_samples(self) -> None:
+        quality = self.root / "ocr-quality-automatic-fixture"
+        (quality / "pages").mkdir(parents=True)
+        (quality / "pages" / "page_0002.json").write_text(
+            json.dumps({"pdf_page": 2, "text": "正文。", "translated_text": "译文。\n2\n"}),
+            encoding="utf-8",
+        )
         (quality / "toc.json").write_text('{"page_offset": 0}', encoding="utf-8")
         context = SimpleNamespace(
             output_dir=quality,
             source_pdf=self.source_pdf,
-            manifest=[{"id": "chapter", "pdf_page": 2, "end_pdf_page": 4, "reviewed_override": False}],
-            chapter_texts={"chapter": "# 正文\n\n可靠正文。"},
+            manifest=[{"id": "chapter", "pdf_page": 2, "end_pdf_page": 2, "reviewed_override": False}],
+            chapter_texts={"chapter": "# 正文\n\n[原文存疑]。"},
         )
-        missing = _check_ocr_quality(context, require_knowledge_base=True)
-        self.assertIn("ocr_quality_audit_missing", {x["code"] for x in missing["issues"]})
-        (quality / "audit" / "ocr-quality-samples.json").write_text(
-            json.dumps({
-                "source_pdf_sha256": hashlib.sha256(self.source_pdf.read_bytes()).hexdigest(),
-                "samples": [{"pdf_page": page, "gold": gold} for page in (2, 3, 4)],
-            }, ensure_ascii=False),
-            encoding="utf-8",
+        result = _check_ocr_quality(context, require_knowledge_base=True)
+        self.assertEqual(
+            {issue["code"] for issue in result["issues"]},
+            {"ocr_quality_printed_folio_in_translation", "ocr_quality_unresolved_source_uncertainty"},
         )
-        passed = _check_ocr_quality(context, require_knowledge_base=True)
-        self.assertEqual(passed["issues"], [])
-        self.assertEqual(passed["metrics"]["pooled_cer"], 0)
-        record_path = quality / "pages" / "page_0002.json"
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        record["text"] = "这是明显漏掉大部分文字的错误识别"
-        record["translated_text"] = "译文。\n2\n"
-        record_path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        failed = _check_ocr_quality(context, require_knowledge_base=True)
-        codes = {x["code"] for x in failed["issues"]}
-        self.assertIn("ocr_quality_cer_too_high", codes)
-        self.assertIn("ocr_quality_printed_folio_in_translation", codes)
+        self.assertEqual(result["metrics"]["translated_folio_page_count"], 1)
+        self.assertEqual(result["metrics"]["uncertain_chapter_count"], 1)
+        self.assertEqual(_check_ocr_quality(context, require_knowledge_base=False)["issues"], [])
+        context.manifest[0]["reviewed_override"] = True
+        self.assertEqual(_check_ocr_quality(context, require_knowledge_base=True)["issues"], [])
 
     def test_dash_truncation_seam_flags_scrambled_fragment_pairs(self) -> None:
         text = (

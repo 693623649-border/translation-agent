@@ -8,7 +8,6 @@
 |---|---|---|
 | `local_paddleocr_import.py` | 渲染 PDF → Docker GPU PaddleOCR 分片识别 → 导入 PageRecord。支持 `--start-page/--end-page` 页范围，作为 `book_pipeline --ocr-backend paddleocr-local` 的执行体 | **活跃**（book_pipeline 内建后端依赖它） |
 | `magpie_ocr.py` | 渲染 PDF → Magpie（OpenAI 兼容网关）视觉模型逐页转写 → PageRecord 检查点。支持 `--pages/--audit-pages/--force`，内置拒答与纯拉丁文本拦截 | 活跃（独立驱动，未接入 `book_pipeline --ocr-backend`） |
-| `select_ocr_samples.py` | 固定种子分层抽取 OCR 质量样本页并渲染校对切片，产出 `ocr_sample_pages.json` 供人工转写 gold | 活跃（配合发布门 `ocr.quality`） |
 | `summarize_verify_report.py` | 把 `word-release-report.json`/`release-report.json` 折叠成一行结论 + 失败代码 | 活跃 |
 | `note_reflow.py` | 章节注释重组（论文型 PDF 的注释定义与正文交错导入时用） | 历史，单书适配过 |
 | `repair_epub_footnote_anchors.py` | 修复 EPUB noteref/锚点关系 | 历史 |

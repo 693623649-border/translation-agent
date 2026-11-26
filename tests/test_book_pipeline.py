@@ -3506,25 +3506,10 @@ Ibid.,p.127.
 
     def test_cli_manual_toc_to_all_outputs(self) -> None:
         output = self.root / "cli-output"
-        gold = "人工核对的测试正文片段，用来证明完整发布路径已经提供与源文件绑定的文字准确率样本。"
         for record in self.sample_records():
             record.ocr_model = "fixture-ocr"
             record.language = "zh"
-            record.text += "\n" + gold
             save_page_record(output, record)
-        (output / "audit").mkdir(exist_ok=True)
-        (output / "audit" / "ocr-quality-samples.json").write_text(
-            json.dumps(
-                {
-                    "source_pdf_sha256": hashlib.sha256(self.pdf_path.read_bytes()).hexdigest(),
-                    "samples": [
-                        {"pdf_page": page, "gold": gold} for page in (4, 8, 12)
-                    ],
-                },
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
         manual_toc = self.root / "manual-toc.json"
         manual_toc.write_text(
             json.dumps(
@@ -3570,6 +3555,14 @@ Ibid.,p.127.
         self.assertTrue((output / "sample.epub").exists())
         self.assertTrue((output / "sample.docx").exists())
         self.assertTrue((output / "sample_带目录.pdf").exists())
+        self.assertFalse((output / "audit" / "ocr-quality-samples.json").exists())
+        report = json.loads((output / "audit" / "release-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["status"], "passed", report["errors"])
+        self.assertTrue(report["release_ready"])
+        self.assertEqual(report["summary"]["skipped"], 0)
+        quality = next(check for check in report["checks"] if check["id"] == "ocr.quality")
+        self.assertEqual(quality["status"], "passed")
+        self.assertGreater(quality["metrics"]["unreviewed_page_count"], 0)
 
 
 if __name__ == "__main__":

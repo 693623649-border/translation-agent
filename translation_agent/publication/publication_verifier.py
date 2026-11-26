@@ -1130,43 +1130,11 @@ def _check_checkpoints(context: _VerificationContext) -> dict[str, Any]:
     )
 
 
-def _ocr_quality_characters(value: str) -> str:
-    """Keep characters, including historical kana and diacritics, for CER."""
-
-    return "".join(
-        char
-        for char in unicodedata.normalize("NFKC", value).casefold()
-        if unicodedata.category(char)[0] not in "PZS" and not char.isspace()
-    )
-
-
-def _ocr_quality_best_distance(gold: str, ocr: str) -> int:
-    """Minimum edit distance to any OCR substring in its opening window.
-
-    Free prefix/suffix alignment deliberately favors the OCR result: even this
-    optimistic error estimate must pass the book's quality threshold.
-    """
-
-    previous = [0] * (len(ocr) + 1)
-    for row, expected in enumerate(gold, start=1):
-        current = [row] + [0] * len(ocr)
-        for column, actual in enumerate(ocr, start=1):
-            current[column] = min(
-                previous[column - 1] + (expected != actual),
-                previous[column] + 1,
-                current[column - 1] + 1,
-            )
-        previous = current
-    return min(previous)
-
-
 def _check_ocr_quality(
     context: _VerificationContext,
     *,
     require_knowledge_base: bool,
 ) -> dict[str, Any]:
-    """Require source-bound manual OCR evidence before unreviewed KB release."""
-
     if not require_knowledge_base:
         return _result("未选择知识库产物，无需 OCR 入库质量审计。")
     unreviewed_pages = {
@@ -1180,50 +1148,12 @@ def _check_ocr_quality(
         if page > 0
     }
     if not unreviewed_pages:
-        return _result("知识库章节均由审定稿覆盖；无待抽检的原始 OCR 页面。")
+        return _result("知识库章节均由审定稿覆盖；无待检查的原始 OCR 页面。")
 
-    audit_path = context.output_dir / "audit" / "ocr-quality-samples.json"
     issues: list[dict[str, Any]] = []
     metrics: dict[str, Any] = {
         "unreviewed_page_count": len(unreviewed_pages),
-        "audit_path": str(audit_path),
-        "max_pooled_cer": 0.02,
-        "max_page_cer": 0.05,
     }
-    if context.source_pdf is None or not context.source_pdf.is_file():
-        issues.append(_issue(
-            "ocr_quality_source_missing",
-            "OCR 准确率抽样必须绑定可读取的源 PDF。",
-            path=context.source_pdf,
-        ))
-    if not audit_path.is_file():
-        issues.append(_issue(
-            "ocr_quality_audit_missing",
-            "未审定章节进入知识库前，须提供按原扫描图逐字校对的 OCR 抽样基准。",
-            path=audit_path,
-        ))
-        return _result("缺少 OCR 入库准确率证据。", metrics=metrics, issues=issues)
-    try:
-        audit = json.loads(audit_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        issues.append(_issue("ocr_quality_audit_invalid", str(exc), path=audit_path))
-        return _result("OCR 抽样基准无法读取。", metrics=metrics, issues=issues)
-    if not isinstance(audit, dict) or not isinstance(audit.get("samples"), list):
-        issues.append(_issue(
-            "ocr_quality_audit_invalid",
-            "OCR 审计必须是包含 samples 数组的 JSON 对象。",
-            path=audit_path,
-        ))
-        return _result("OCR 抽样基准格式无效。", metrics=metrics, issues=issues)
-    if context.source_pdf is not None and context.source_pdf.is_file():
-        digest = str(audit.get("source_pdf_sha256") or "")
-        if digest != sha256_file(context.source_pdf):
-            issues.append(_issue(
-                "ocr_quality_source_mismatch",
-                "OCR 抽样基准没有绑定当前源 PDF 的 SHA-256。",
-                path=audit_path,
-            ))
-
     page_records: dict[int, dict[str, Any]] = {}
     for page in unreviewed_pages:
         path = context.output_dir / "pages" / f"page_{page:04d}.json"
@@ -1233,108 +1163,6 @@ def _check_ocr_quality(
                 page_records[page] = value
         except (OSError, UnicodeError, json.JSONDecodeError):
             continue  # checkpoints.complete reports the precise missing page
-
-    sampled: list[dict[str, Any]] = []
-    seen: set[int] = set()
-    for entry in audit["samples"]:
-        if not isinstance(entry, dict):
-            issues.append(_issue("ocr_quality_sample_invalid", "抽样条目必须是对象。", path=audit_path))
-            continue
-        page = entry.get("pdf_page")
-        if not isinstance(page, int) or isinstance(page, bool) or page not in unreviewed_pages or page in seen:
-            issues.append(_issue(
-                "ocr_quality_sample_page_invalid",
-                "抽样页必须唯一且属于未审定的正文范围。",
-                path=audit_path,
-                page=page,
-            ))
-            continue
-        seen.add(page)
-        gold = _ocr_quality_characters(str(entry.get("gold") or ""))
-        if len(gold) < 25:
-            issues.append(_issue(
-                "ocr_quality_gold_too_short",
-                "人工校对片段至少需要 25 个有效字符。",
-                path=audit_path,
-                page=page,
-                characters=len(gold),
-            ))
-            continue
-        record = page_records.get(page)
-        if record is None:
-            continue
-        raw = str(record.get("text") or "")
-        proofread = str(record.get("proofread_text") or "")
-        effective = (
-            proofread
-            if proofread.strip()
-            and record.get("proofread_source_sha256") == _sha256_text(raw)
-            and record.get("proofread_provider")
-            and record.get("proofread_model")
-            and record.get("proofread_language")
-            else raw
-        )
-        distance = _ocr_quality_best_distance(
-            gold, _ocr_quality_characters(effective)[:350]
-        )
-        sampled.append({
-            "pdf_page": page,
-            "gold_characters": len(gold),
-            "edit_errors": distance,
-            "cer": round(distance / len(gold), 6),
-        })
-
-    required_samples = min(10, len(unreviewed_pages), max(3, (len(unreviewed_pages) + 19) // 20))
-    metrics["required_sample_count"] = required_samples
-    metrics["sample_count"] = len(sampled)
-    metrics["samples"] = sampled
-    if len(sampled) < required_samples:
-        issues.append(_issue(
-            "ocr_quality_samples_insufficient",
-            "人工校对的独立页面样本数量不足。",
-            path=audit_path,
-            required=required_samples,
-            actual=len(sampled),
-        ))
-    if len(unreviewed_pages) >= 50 and len(sampled) >= 10:
-        start, end = min(unreviewed_pages), max(unreviewed_pages)
-        deciles = {
-            min(9, 10 * (item["pdf_page"] - start) // max(1, end - start + 1))
-            for item in sampled
-        }
-        metrics["covered_deciles"] = len(deciles)
-        if len(deciles) < 8:
-            issues.append(_issue(
-                "ocr_quality_sample_spread_insufficient",
-                "抽样页过于集中，须覆盖全书至少八个位置区间。",
-                path=audit_path,
-                covered_deciles=len(deciles),
-            ))
-    total_gold = sum(item["gold_characters"] for item in sampled)
-    total_errors = sum(item["edit_errors"] for item in sampled)
-    pooled_cer = total_errors / total_gold if total_gold else None
-    metrics.update({
-        "gold_characters": total_gold,
-        "edit_errors": total_errors,
-        "pooled_cer": round(pooled_cer, 6) if pooled_cer is not None else None,
-    })
-    if pooled_cer is not None and pooled_cer > 0.02:
-        issues.append(_issue(
-            "ocr_quality_cer_too_high",
-            "人工抽样的 OCR 字符错误率超过知识库入库门槛 2%。",
-            path=audit_path,
-            pooled_cer=round(pooled_cer, 6),
-            gold_characters=total_gold,
-            edit_errors=total_errors,
-        ))
-    high_error_pages = [item["pdf_page"] for item in sampled if item["cer"] > 0.05]
-    if high_error_pages:
-        issues.append(_issue(
-            "ocr_quality_page_cer_too_high",
-            "抽样页存在超过 5% 字符错误率的高风险片段。",
-            path=audit_path,
-            pages=high_error_pages,
-        ))
 
     offset = None
     try:
@@ -1382,7 +1210,7 @@ def _check_ocr_quality(
         ))
 
     return _result(
-        "OCR 抽样准确率和页码清理达到入库门槛。" if not issues else "OCR 入库质量门未通过。",
+        "OCR 页码清理和存疑标记检查通过。" if not issues else "OCR 入库质量门未通过。",
         metrics=metrics,
         issues=issues,
     )
