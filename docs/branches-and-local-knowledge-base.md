@@ -67,12 +67,27 @@ cd /Users/dddkazusa/translation-agent
 目录、校勘和翻译阶段仍使用所选 Profile 的文本模型；本机 OCR 不等于整条流程离线。
 原文无需翻译时加 `--no-translate`。有文字层的 PDF 使用 `--source-mode text-pdf`。
 如已有人工目录，可用 `translation_agent/pipeline/book_pipeline.py --phase toc --toc-json ... --page-offset ...`
-导入，避免模型识别目录。完整报告保留 OCR 人工抽样、语义评审、Word 渲染等门槛；
+导入，避免模型识别目录。完整报告保留 OCR 页码与存疑标记检查、语义评审、Word 渲染等门槛；
 按报告修复后重跑，不能把 `--no-verify` 作为正式发布的替代。
 
-未审定 OCR 正文进入正式知识库前，需要 `audit/ocr-quality-samples.json` 中的
-源 PDF SHA-256 与人工核对样本；格式和数量见
-[发布质量门](../skills/pdf-translation-pipeline/references/release-gate.md)。
+人工 OCR 抽样层已移除；发布和知识库入库不依赖人工样本、金标准录入或 CER 阈值。
+
+### 竖排日文快速入库（固定节点）
+
+只入知识库、不做发布验收时，按以下顺序执行，不再试跑视觉模型 OCR：
+
+1. OCR：`--ocr-backend paddleocr-native --paddle-native-variant server --ocr-reading-direction vertical`
+   （本机 CPU 约 5 秒/页；视觉模型 OCR 实测 55–205 秒/页，不作首选）。
+   若只剩空白页报 `detected no text on a nonblank page`，目视确认后按空白页记录，不换后端重跑。
+2. 目录：由一个子代理读目录页图像，直接产出 `--toc-json`，章界以章扉页为准，并核对章扉与首节页。
+   不依赖模型从 OCR 文本识别目录。
+3. 翻译：一个快速文本 Profile（`--translation-profile`），并发 16。
+4. 编译：`--phase compile --granularity chapter --no-verify --no-epub --no-docx --no-bookmarked-pdf`。
+5. 同步：跨书 `sync` 后 `verify`。
+
+OCR 与目录子代理可并行；配置文件只保留一个 OCR Profile 和一个文本 Profile。
+
+自动检查的范围见[发布质量门](../skills/pdf-translation-pipeline/references/release-gate.md)。
 正文修改后重建书籍产物，确认验收状态，再运行下文的跨书 `sync`。
 
 需要网页界面时，使用同一环境的 `.venv/bin/translation-agent-web`，
