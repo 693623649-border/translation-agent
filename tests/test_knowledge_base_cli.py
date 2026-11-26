@@ -63,7 +63,7 @@ class KnowledgeBaseCliTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tempdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tempdir.cleanup)
-        self.root = Path(self.tempdir.name)
+        self.root = Path(self.tempdir.name).resolve()
         self.output = self.root / "book"
         self.kb = self.output / "knowledge_base.jsonl"
         write_knowledge_base(self.kb, ROWS)
