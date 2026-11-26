@@ -9,11 +9,11 @@ schema_version = 1
 adapter = "openai-vision"
 provider = "magpie"
 base_url = "http://127.0.0.1:3425/v1"
-model = "mistral/deepseek-v4-1-flash-1017"
+model = "deepseek/group"
 credential_env = "MAGPIE_API_KEY"
 timeout = 180
 concurrency = 4
-thinking = "omit"
+thinking = "high"
 # Generic preset: choose "vertical" explicitly for Japanese/Chinese tategaki.
 reading_direction = "horizontal"
 
@@ -44,13 +44,13 @@ thinking = "disabled"
 adapter = "openai-chat"
 provider = "magpie"
 base_url = "http://127.0.0.1:3425/v1"
-model = "mistral/deepseek-v4-1-flash-1017"
+model = "deepseek/group"
 credential_env = "MAGPIE_API_KEY"
 timeout = 180
 concurrency = 16
 # low/high/max are OpenAI-style levels and are sent as ``reasoning_effort``
 # (not ``thinking.type``, which the gateway accepts but ignores).
-thinking = "low"
+thinking = "high"
 
 [pipeline]
 ocr_profile = "magpie_vision"
