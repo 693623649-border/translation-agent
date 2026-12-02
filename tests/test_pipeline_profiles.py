@@ -33,16 +33,16 @@ class PipelineProfileTests(unittest.TestCase):
         ocr = loaded.for_stage("ocr")
         assert ocr is not None
         self.assertEqual(ocr.adapter, "openai-vision")
-        self.assertEqual(ocr.model, "deepseek/group")
+        self.assertEqual(ocr.model, "group/general")
         translation = loaded.for_stage("translation")
         assert translation is not None
         self.assertEqual(translation.adapter, "openai-chat")
-        self.assertEqual(translation.model, "deepseek/group")
+        self.assertEqual(translation.model, "group/general")
         toc = loaded.for_stage("toc")
         assert toc is not None
         # The TOC stage rejects anything but an OpenAI-compatible chat adapter.
         self.assertEqual(toc.adapter, "openai-chat")
-        self.assertEqual(toc.model, "deepseek/group")
+        self.assertEqual(toc.model, "group/general")
         self.assertEqual(loaded.get("deepseek_pro").model, "deepseek-v4-pro")
         self.assertEqual(loaded.schema_version, 1)
 

@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import urllib.parse
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -72,6 +73,10 @@ NODE_REFERENCE_PDF = "core.publish.reference_pdf"
 NODE_VERIFY = "core.publication.verify"
 NODE_VERIFY_WORD = "core.publication.verify.word"
 NODE_STATUS = "core.pipeline.status"
+NODE_SEMANTIC_REVIEW = "core.semantic.review"
+NODE_SEMANTIC_TRANSLATE = "core.semantic.translate"
+NODE_SEMANTIC_APPLY = "core.semantic.apply"
+NODE_REVIEWED_OVERLAY = "core.chapters.reviewed_overlay"
 
 ART_SOURCE = "source.pdf"
 ART_PAGES_IMPORTED = "pages.import.complete"
@@ -89,6 +94,11 @@ ART_REFERENCE_PDF = "publication.reference_pdf"
 ART_REPORT = "publication.report"
 ART_WORD_REPORT = "publication.word_report"
 ART_STATUS = "pipeline.status"
+ART_TRANSLATION_UNITS = "semantic.translation_units"
+ART_SEMANTIC_REVIEW = "semantic.review"
+ART_SEMANTIC_TRANSLATIONS = "semantic.translations"
+ART_UNIT_SOURCE_CHAPTERS = "chapters.unit_source"
+ART_APPLIED_CHAPTERS = "chapters.applied"
 
 SEMANTIC_AUDIT_SCHEMA_VERSION = 1
 SEMANTIC_AUDIT_RELATIVE_PATH = Path("audit/semantic-reconstruction.json")
@@ -119,6 +129,10 @@ KNOWN_NODE_NAMES = frozenset(
         NODE_VERIFY,
         NODE_VERIFY_WORD,
         NODE_STATUS,
+        NODE_SEMANTIC_REVIEW,
+        NODE_SEMANTIC_TRANSLATE,
+        NODE_SEMANTIC_APPLY,
+        NODE_REVIEWED_OVERLAY,
     }
 )
 PUBLISHER_ARTIFACTS = {
@@ -165,6 +179,18 @@ class BookGraphOptions:
     text_pdf_sort: bool = False
     text_pdf_reflow: bool = False
     text_pdf_strip_leading_page_number_offset: int | None = None
+    text_pdf_allow_boundary_images: bool = False
+    translation_granularity: str = "page"
+    semantic_translation_request: Any = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    semantic_translation_request_fingerprint: str | None = None
+    glossary: Mapping[str, str] = field(default_factory=dict)
+    translation_max_chars: int = 1800
+    translation_retries: int = 3
+    translation_temperature: float = 0.0
     load_dotenv: bool = True
 
     def __post_init__(self) -> None:
@@ -173,6 +199,14 @@ class BookGraphOptions:
         if self.source_mode not in {"scanned-pdf", "text-pdf"}:
             raise BookGraphConfigurationError(
                 "source_mode must be 'scanned-pdf' or 'text-pdf'"
+            )
+        if self.translation_granularity not in {"page", "unit"}:
+            raise BookGraphConfigurationError(
+                "translation_granularity must be 'page' or 'unit'"
+            )
+        if self.text_pdf_allow_boundary_images and self.source_mode != "text-pdf":
+            raise BookGraphConfigurationError(
+                "text_pdf_allow_boundary_images requires source_mode='text-pdf'"
             )
         if self.source_mode != "text-pdf" and (
             self.text_pdf_sort
@@ -1464,6 +1498,7 @@ def _text_pdf_fingerprint(options: BookGraphOptions) -> Any:
             "strip_leading_page_number_offset": (
                 options.text_pdf_strip_leading_page_number_offset
             ),
+            "allow_boundary_image_pages": options.text_pdf_allow_boundary_images,
         }
 
     return fingerprint
@@ -1484,6 +1519,7 @@ def _text_pdf_handler(options: BookGraphOptions) -> Any:
             strip_leading_page_number_offset=(
                 options.text_pdf_strip_leading_page_number_offset
             ),
+            allow_boundary_image_pages=options.text_pdf_allow_boundary_images,
         )
         if heading_issues:
             raise BookGraphConfigurationError(
@@ -1739,10 +1775,13 @@ def _require_source_argument(context: GraphContext) -> Path:
     return source_path
 
 
-def _toc_pipeline_handler(page_artifact: str) -> Any:
+def _toc_pipeline_handler(page_artifact: str, *, unit_granularity: bool = False) -> Any:
     def handler(context: GraphContext) -> NodeResult:
         _require_source_argument(context)
         _materialize_pages_artifact(context, page_artifact)
+        source_toc = context.output_dir / "semantic" / "source_toc.json"
+        if unit_granularity and not _parsed_args(context).force and source_toc.is_file():
+            _atomic_copy_file(source_toc, context.output_dir / "toc.json")
         _run_phase(context, "toc")
         return _toc_file_handler(context)
 
@@ -2468,6 +2507,9 @@ def _validate_import_artifact_value(
 def _book_artifact_validators() -> dict[str, Any]:
     file_artifacts = {
         ART_TOC,
+        ART_TRANSLATION_UNITS,
+        ART_SEMANTIC_REVIEW,
+        ART_SEMANTIC_TRANSLATIONS,
         ART_KB,
         ART_EPUB,
         ART_DOCX,
@@ -2486,6 +2528,8 @@ def _book_artifact_validators() -> dict[str, Any]:
             ART_PAGES_PROOFREAD: _validate_pages_artifact_value,
             ART_PAGES_TRANSLATED: _validate_pages_artifact_value,
             ART_CHAPTERS: _validate_chapter_artifact_value,
+            ART_UNIT_SOURCE_CHAPTERS: _validate_chapter_artifact_value,
+            ART_APPLIED_CHAPTERS: _validate_chapter_artifact_value,
             ART_SEMANTIC_CHAPTERS: _validate_semantic_chapter_artifact_value,
             ART_READER_CHAPTERS: _validate_chapter_artifact_value,
         }
@@ -2759,6 +2803,588 @@ def _publish_artifacts_to_canonical(
         _register_managed_publication(context, artifact_name, target)
 
 
+def _translation_units_artifact(output_dir: Path) -> dict[str, Any]:
+    return _file_artifact(output_dir / "semantic" / "translation-units.jsonl")
+
+
+def _semantic_translations_artifact(output_dir: Path) -> dict[str, Any]:
+    return _file_artifact(output_dir / "semantic" / "translations.jsonl")
+
+
+def _semantic_review_artifact(output_dir: Path) -> dict[str, Any]:
+    return _file_artifact(output_dir / "audit" / "semantic-review.json")
+
+
+def _unit_reconstruct_fingerprint(page_artifact: str) -> Any:
+    def fingerprint(context: GraphContext) -> dict[str, Any]:
+        args = _parsed_args(context)
+        return {
+            "adapter": GRAPH_ADAPTER_VERSION,
+            "unit_reconstruct_version": "pdf-semantic-units-v1",
+            "source_mode": _source_mode(context),
+            "page_artifact": page_artifact,
+            "granularity": getattr(args, "granularity", None) or "chapter",
+            "title": _book_title(context),
+        }
+
+    return fingerprint
+
+
+def _unit_apply_fingerprint(options: BookGraphOptions) -> Any:
+    def fingerprint(context: GraphContext) -> dict[str, Any]:
+        args = _parsed_args(context)
+        return {
+            "target_language": args.target_language or "简体中文",
+            "glossary": dict(sorted(options.glossary.items())),
+        }
+
+    return fingerprint
+
+
+def _unit_reconstruct_handler(page_artifact: str, options: BookGraphOptions) -> Any:
+    def handler(context: GraphContext) -> NodeResult:
+        from translation_agent.semantic import pdf_semantic_reconstruct as reconstruct
+
+        _materialize_pages_artifact(context, page_artifact)
+        _materialize_toc_artifact(context)
+        source_path = _require_source_argument(context)
+        args = _parsed_args(context)
+        records = legacy.load_page_records(context.output_dir)
+        toc_payload = legacy.load_toc(context.output_dir / "toc.json")
+        try:
+            result = reconstruct.reconstruct_pdf_semantic_units(
+                context.output_dir,
+                source_pdf=source_path,
+                page_records=records,
+                toc_payload=toc_payload,
+                source_mode=options.source_mode,
+                granularity=getattr(args, "granularity", None) or "chapter",
+                publication_title=_book_title(context),
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise SemanticReconstructionError(str(exc)) from exc
+        if result.get("release_blocked"):
+            raise SemanticReconstructionError(
+                "semantic reconstruction blocks publication: "
+                f"{result.get('audit')} reports release_blocked=true"
+            )
+        source_manifest = context.output_dir / "semantic" / "source_chapters.json"
+        _atomic_copy_file(context.output_dir / "chapters.json", source_manifest)
+        chapters = _chapters_artifact(
+            context.output_dir,
+            chapter_dir=context.output_dir / "semantic" / "source_chapters",
+            manifest_path=source_manifest,
+        )
+        units = _translation_units_artifact(context.output_dir)
+        return NodeResult(
+            outputs={ART_UNIT_SOURCE_CHAPTERS: chapters, ART_TRANSLATION_UNITS: units},
+            fingerprints={
+                ART_UNIT_SOURCE_CHAPTERS: str(chapters["sha256"]),
+                ART_TRANSLATION_UNITS: str(units["sha256"]),
+            },
+            metadata={
+                "stitch_count": result.get("stitch_count"),
+                "stripped_header_count": result.get("stripped_header_count"),
+                "translation_unit_count": result.get("translation_unit_count"),
+            },
+        )
+
+    return handler
+
+
+def _unit_review_handler(context: GraphContext) -> NodeResult:
+    from translation_agent.semantic.semantic_review import SemanticReviewError
+    from translation_agent.semantic.semantic_review_policy import validate_semantic_review
+
+    _require_output_directory(
+        context.output_dir,
+        context.output_dir / "audit" / "semantic-reconstruction.json",
+    )
+    reconstruction_sha256 = sha256_file(
+        context.output_dir / "audit" / "semantic-reconstruction.json"
+    )
+    try:
+        artifact = validate_semantic_review(
+            context.output_dir,
+            expected_reconstruction_sha256=reconstruction_sha256,
+        )
+    except (OSError, SemanticReviewError, ValueError) as exc:
+        raise SemanticReconstructionError(
+            f"semantic review is not publishable: {exc}"
+        ) from exc
+    if artifact.resolution.release_blocked:
+        raise SemanticReconstructionError(
+            "semantic review still blocks publication: "
+            f"{sum(issue.release_blocked for issue in artifact.resolution.issues)} "
+            "unresolved issue(s)"
+        )
+    file_artifact = _semantic_review_artifact(context.output_dir)
+    return NodeResult(
+        outputs={ART_SEMANTIC_REVIEW: file_artifact},
+        fingerprints={ART_SEMANTIC_REVIEW: str(file_artifact["sha256"])},
+        metadata={"review_status": artifact.resolution.status},
+    )
+
+
+def _unit_source_language(units_path: Path, requested: str | None) -> str:
+    from translation_agent.semantic import semantic_translation_runner as runner
+
+    normalized = runner.normalize_source_language(requested)
+    if normalized != "auto":
+        return normalized
+    records: list[dict[str, Any]] = []
+    for line in units_path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            records.append(json.loads(line))
+    detected = runner.detect_units_source_language(records)
+    return "en" if detected == "other" else detected
+
+
+def _unit_passthrough_translations(
+    units_path: Path,
+    output_path: Path,
+    *,
+    provider: str,
+) -> dict[str, Any]:
+    rows = []
+    for line in units_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        unit = json.loads(line)
+        rows.append(
+            {
+                "schema_version": unit.get("schema_version", 1),
+                "id": unit["id"],
+                "chapter_id": unit["chapter_id"],
+                "sequence": unit["sequence"],
+                "source_sha256": unit["source_sha256"],
+                "translated_markdown": unit["source_markdown"],
+                "translation_provider": provider,
+                "translation_model": "identity",
+                "translation_prompt_profile": "same-language-passthrough-v1",
+                "translation_source_language": "zh",
+            }
+        )
+    _atomic_write_text(
+        output_path,
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+    )
+    return {"status": "passed", "unit_count": len(rows), "mode": "passthrough"}
+
+
+def _unit_translation_identity(
+    context: GraphContext,
+    options: BookGraphOptions,
+    *,
+    source_language: str,
+) -> tuple[Any | None, dict[str, Any]]:
+    from translation_agent.semantic import semantic_translation_runner as runner
+
+    if options.semantic_translation_request is not None:
+        return None, {
+            "provider": "injected",
+            "model": "injected",
+            "base_url": "",
+            "prompt_profile": runner.RUNNER_VERSION,
+            "thinking": "disabled",
+            "temperature": options.translation_temperature,
+            "fingerprint": options.semantic_translation_request_fingerprint or "injected",
+        }
+    args = _parsed_args(context)
+    profile_config = load_pipeline_profiles(args.config) if args.config else None
+    profile = (
+        profile_config.for_stage("translation", args.translation_profile)
+        if profile_config is not None
+        else None
+    )
+    if profile is None:
+        raise BookGraphConfigurationError(
+            "unit translation requires a pipeline config with a translation profile"
+        )
+    identity = {
+        "provider": profile.provider,
+        "model": profile.model,
+        "base_url": profile.base_url,
+        "prompt_profile": profile.name,
+        "thinking": profile.thinking,
+        "temperature": options.translation_temperature,
+        "prompt_contract_sha256": runner.prompt_contract_sha256_for_language(
+            source_language
+        ),
+    }
+    return profile, {**identity, "fingerprint": stable_fingerprint(identity)}
+
+
+def _unit_translation_request(
+    context: GraphContext,
+    options: BookGraphOptions,
+    *,
+    source_language: str,
+) -> tuple[Any, dict[str, Any]]:
+    from translation_agent.semantic import semantic_translation_runner as runner
+
+    profile, identity = _unit_translation_identity(
+        context, options, source_language=source_language
+    )
+    if profile is None:
+        return options.semantic_translation_request, identity
+    if profile.local is not None:
+        raise BookGraphConfigurationError(
+            "unit translation does not support a managed local model profile"
+        )
+    if profile.adapter != "openai-chat":
+        raise BookGraphConfigurationError(
+            "unit translation requires an openai-chat profile adapter, got "
+            f"{profile.adapter!r}"
+        )
+    if _load_dotenv(context):
+        legacy.load_env_file(dotenv_path())
+    credential = os.getenv(profile.credential_env or "", "").strip()
+    if not credential:
+        raise BookGraphConfigurationError(
+            f"missing credential environment variable: {profile.credential_env}"
+        )
+    request = runner.build_openai_chat_request(
+        api_key=credential,
+        base_url=profile.base_url,
+        model=profile.model,
+        timeout=profile.timeout,
+        thinking=profile.thinking,
+        temperature=options.translation_temperature,
+        system_prompt=runner.system_prompt_for_language(source_language),
+        stream=True,
+    )
+    return request, identity
+
+
+def _unit_translate_handler(options: BookGraphOptions) -> Any:
+    def handler(context: GraphContext) -> NodeResult:
+        from translation_agent.semantic import semantic_translation_runner as runner
+
+        args = _parsed_args(context)
+        units_path = context.output_dir / "semantic" / "translation-units.jsonl"
+        translations_path = context.output_dir / "semantic" / "translations.jsonl"
+        if not units_path.is_file():
+            raise BookGraphConfigurationError(
+                f"translation units are missing: {units_path}"
+            )
+        requested = getattr(args, "translation_source_language", None)
+        source_language = _unit_source_language(units_path, requested)
+        target_language = args.target_language or "简体中文"
+        same_language = source_language == "zh" and target_language in {
+            "简体中文",
+            "中文",
+            "zh-CN",
+            "zh-Hans",
+        }
+        if same_language:
+            result = _unit_passthrough_translations(
+                units_path,
+                translations_path,
+                provider="passthrough-same-language",
+            )
+            metadata = {
+                "translation_granularity": "unit",
+                "translation_provider": "passthrough-same-language",
+                "translation_model": "identity",
+                "translation_source_language": "zh",
+                "translation_fingerprint": "same-language-passthrough",
+                "translation_calls": 0,
+            }
+        else:
+            request, identity = _unit_translation_request(
+                context, options, source_language=source_language
+            )
+            calls = 0
+            call_lock = threading.Lock()
+
+            def counted_request(prompt: str) -> str:
+                nonlocal calls
+                with call_lock:
+                    calls += 1
+                return request(prompt)
+
+            result = runner.translate_units(
+                units_path,
+                translations_path,
+                target_language=target_language,
+                glossary=dict(options.glossary),
+                model=str(identity.get("model") or "unknown"),
+                provider=str(identity.get("provider") or "custom"),
+                base_url=str(identity.get("base_url") or ""),
+                prompt_profile=str(
+                    identity.get("prompt_profile") or runner.RUNNER_VERSION
+                ),
+                thinking=str(identity.get("thinking") or "disabled"),
+                temperature=options.translation_temperature,
+                cache_dir=context.output_dir / ".translation-cache",
+                request=counted_request,
+                max_chars=options.translation_max_chars,
+                concurrency=int(getattr(args, "translation_concurrency", None) or 16),
+                retries=options.translation_retries,
+                source_language=source_language,
+            )
+            metadata = {
+                "translation_granularity": "unit",
+                "translation_provider": identity.get("provider"),
+                "translation_model": identity.get("model"),
+                "translation_source_language": source_language,
+                "translation_fingerprint": identity.get("fingerprint"),
+                "translation_calls": calls,
+                "translation_batch_count": int(result.get("batch_count") or 0),
+                "translation_cache_hits": int(result.get("cache_hits") or 0),
+            }
+        metadata["translation_target_language"] = target_language
+        _atomic_write_text(
+            context.output_dir / "semantic" / "translation-meta.json",
+            json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+        )
+        artifact = _semantic_translations_artifact(context.output_dir)
+        return NodeResult(
+            outputs={ART_SEMANTIC_TRANSLATIONS: artifact},
+            fingerprints={ART_SEMANTIC_TRANSLATIONS: str(artifact["sha256"])},
+            metadata={**metadata, "unit_count": result.get("unit_count")},
+        )
+
+    return handler
+
+
+def _sync_toc_titles(output_dir: Path, manifest: list[dict[str, Any]]) -> None:
+    toc_path = output_dir / "toc.json"
+    if not toc_path.is_file():
+        return
+    payload = json.loads(toc_path.read_text(encoding="utf-8"))
+    entries = payload.get("entries")
+    if not isinstance(entries, list):
+        return
+    by_id = {str(item.get("id") or ""): item for item in manifest}
+    changed = False
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        item = by_id.get(str(entry.get("id") or ""))
+        if item is None:
+            continue
+        title = str(item.get("display_title") or item.get("title") or "")
+        if title and entry.get("title") != title:
+            entry["title"] = title
+            entry["index"] = ""
+            changed = True
+    if changed:
+        _atomic_write_text(
+            toc_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        )
+
+
+def _unit_apply_handler(options: BookGraphOptions) -> Any:
+    def handler(context: GraphContext) -> NodeResult:
+        from translation_agent.semantic.semantic_apply import (
+            SemanticApplyError,
+            apply_translation_transaction,
+        )
+
+        args = _parsed_args(context)
+        translations = context.output_dir / "semantic" / "translations.jsonl"
+        if not translations.is_file():
+            raise BookGraphConfigurationError(
+                f"translation output is missing: {translations}"
+            )
+        target_language = args.target_language or "简体中文"
+        detected_source = _unit_source_language(
+            translations.with_name("translation-units.jsonl"),
+            args.translation_source_language,
+        )
+        same_language = detected_source == "zh" and target_language in {
+            "简体中文", "中文", "zh-CN", "zh-Hans",
+        }
+        audit_metadata: dict[str, Any] = {
+            "translation_granularity": "unit",
+            "translation_target_language": target_language,
+        }
+        translation_audit = context.output_dir / "audit" / "semantic-translation.json"
+        try:
+            meta_path = translations.with_name("translation-meta.json")
+            if meta_path.is_file():
+                metadata = json.loads(meta_path.read_text(encoding="utf-8"))
+                if not isinstance(metadata, dict):
+                    raise SemanticReconstructionError("translation metadata must be an object")
+                audit_metadata.update(metadata)
+            source_manifest, _, _ = _chapter_bundle(context, ART_UNIT_SOURCE_CHAPTERS)
+            _atomic_copy_file(source_manifest, context.output_dir / "chapters.json")
+            source_toc = translations.with_name("source_toc.json")
+            if source_toc.is_file():
+                _atomic_copy_file(source_toc, context.output_dir / "toc.json")
+            result = apply_translation_transaction(
+                context.output_dir,
+                translations,
+                generated_by="core.reconstruct.semantic+core.semantic.translate",
+                contract_mode="pdf-semantic-translated-v1",
+                target_language=target_language,
+                glossary=dict(options.glossary),
+                translation_metadata=audit_metadata,
+                allow_same_language_passthrough=same_language,
+            )
+            manifest = json.loads(
+                (context.output_dir / "chapters.json").read_text(encoding="utf-8")
+            )
+            _sync_toc_titles(context.output_dir, manifest)
+        except (SemanticApplyError, OSError, ValueError) as exc:
+            raise SemanticReconstructionError(str(exc)) from exc
+        if not translation_audit.is_file():
+            raise SemanticReconstructionError(
+                "translation apply did not materialise its audit"
+            )
+        chapters = _chapters_artifact(context.output_dir)
+        return NodeResult(
+            outputs={ART_APPLIED_CHAPTERS: chapters},
+            fingerprints={ART_APPLIED_CHAPTERS: str(chapters["sha256"])},
+            metadata={
+                "translation_unit_count": result.get("translation_unit_count"),
+                "chapter_count": result.get("chapter_count"),
+            },
+        )
+
+    return handler
+
+
+def _unit_identity_apply_handler(context: GraphContext) -> NodeResult:
+    chapter_dir = _require_output_directory(
+        context.output_dir, context.output_dir / "semantic" / "source_chapters"
+    )
+    manifest_path = context.output_dir / "chapters.json"
+    source_manifest = chapter_dir.with_suffix(".json")
+    if not source_manifest.is_file():
+        source_manifest = manifest_path
+    manifest = json.loads(source_manifest.read_text(encoding="utf-8"))
+    if not isinstance(manifest, list) or not manifest:
+        raise SemanticReconstructionError("chapter manifest is missing or empty")
+    filenames = _validated_chapter_filenames(manifest, source_manifest)
+    reader_dir = _require_output_directory(
+        context.output_dir, context.output_dir / "chapters"
+    )
+    for filename in filenames:
+        _atomic_copy_file(
+            _chapter_path(chapter_dir, filename),
+            _chapter_path(reader_dir, filename),
+        )
+    if source_manifest != manifest_path:
+        _atomic_copy_file(source_manifest, manifest_path)
+    source_toc = source_manifest.parent / "source_toc.json"
+    if source_toc.is_file():
+        _atomic_copy_file(source_toc, context.output_dir / "toc.json")
+    _sync_toc_titles(context.output_dir, manifest)
+    chapters = _chapters_artifact(context.output_dir)
+    return NodeResult(
+        outputs={ART_APPLIED_CHAPTERS: chapters},
+        fingerprints={ART_APPLIED_CHAPTERS: str(chapters["sha256"])},
+        metadata={"chapter_count": len(manifest), "translation_granularity": "unit"},
+    )
+
+
+def _reviewed_overlay_handler(context: GraphContext) -> NodeResult:
+    from translation_agent.publication.publication_verifier import (
+        _canonical_reviewed_markdown,
+    )
+
+    reviewed_dir = _require_output_directory(
+        context.output_dir, context.output_dir / "reviewed_chapters"
+    )
+    manifest_path, reader_dir, manifest = _chapter_bundle(context, ART_APPLIED_CHAPTERS)
+    changed = 0
+    if reviewed_dir.is_dir():
+        for item in manifest:
+            chapter_id = str(item.get("id") or "")
+            filename = str(item["filename"])
+            if not chapter_id:
+                continue
+            if chapter_id in {".", ".."} or "/" in chapter_id or "\\" in chapter_id:
+                raise BookGraphConfigurationError(f"invalid chapter ID: {chapter_id!r}")
+            candidate = _chapter_path(reviewed_dir, f"{chapter_id}.md")
+            if not candidate.is_file():
+                continue
+            reviewed = _canonical_reviewed_markdown(candidate.read_bytes().decode("utf-8"))
+            first_line = reviewed.splitlines()[0].strip()
+            if not first_line.startswith("# ") or not first_line[2:].strip():
+                raise BookGraphConfigurationError(
+                    f"reviewed chapter must start with a heading: {candidate}"
+                )
+            _atomic_write_text(_chapter_path(reader_dir, filename), reviewed)
+            item["display_title"] = item["title"] = first_line[2:].strip()
+            item["reviewed_override"] = True
+            changed += 1
+    if changed:
+        _atomic_write_text(
+            manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+        )
+        _sync_toc_titles(context.output_dir, manifest)
+
+    _snapshot_chapter_drafts(context.output_dir)
+    chapters = _draft_chapters_artifact(context.output_dir)
+    draft_dir = Path(chapters["chapter_dir"])
+    inventories = []
+    for item in manifest:
+        filename = str(item["filename"])
+        path = _chapter_path(draft_dir, filename)
+        markdown = path.read_text(encoding="utf-8")
+        inventory = legacy.parse_markdown_footnotes(markdown)
+        if not inventory.valid:
+            raise SemanticReconstructionError(
+                f"Markdown footnotes are not a one-to-one closed set: {filename}"
+            )
+        inventories.append({
+            "filename": filename,
+            "footnote_count": len(inventory.definitions),
+            "markdown_sha256": sha256_file(path),
+            "footnote_contract_sha256": legacy.markdown_footnote_contract_sha256(markdown),
+        })
+    source_audit = _read_semantic_audit(_semantic_audit_path(context.output_dir))
+    source_by_id = {item["chapter_id"]: item for item in source_audit["chapters"]}
+    payload = _minimal_semantic_audit(chapters, manifest, inventories)
+    payload.update(generated_by=NODE_REVIEWED_OVERLAY, contract_mode="pdf-semantic-units-v1")
+    for item in payload["chapters"]:
+        source = source_by_id.get(item["chapter_id"], {})
+        if "pages" in source:
+            item["pages"] = source["pages"]
+        if "source_pages" in source:
+            item["source_pages"] = source["source_pages"]
+        source_digest = source.get("source_markdown_sha256") or source.get("markdown_sha256")
+        if source_digest:
+            item["source_markdown_sha256"] = source_digest
+    draft_audit_path = _draft_semantic_audit_path(context.output_dir)
+    _atomic_write_text(
+        draft_audit_path, json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    )
+    artifact = _semantic_artifact(chapters, draft_audit_path)
+    return NodeResult(
+        outputs={ART_SEMANTIC_CHAPTERS: artifact},
+        fingerprints={ART_SEMANTIC_CHAPTERS: stable_fingerprint({
+            "chapters": artifact["sha256"],
+            "audit": artifact["semantic_audit_sha256"],
+        })},
+        metadata={"reviewed_chapters": changed, "semantic_audit": str(draft_audit_path)},
+    )
+
+
+def _unit_granularity_active(
+    output_dir: Path,
+    manifest: list[dict[str, Any]] | None = None,
+) -> bool:
+    audit_path = output_dir / "audit" / "semantic-reconstruction.json"
+    try:
+        payload = json.loads(audit_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        payload = {}
+    if isinstance(payload, dict) and payload.get("contract_mode") == (
+        "pdf-semantic-units-v1"
+    ):
+        return True
+    if (output_dir / "audit" / "semantic-translation.json").is_file():
+        return True
+    if manifest:
+        return any(bool(item.get("translation_applied")) for item in manifest)
+    return False
+
+
 def _sanitize_handler(context: GraphContext) -> NodeResult:
     args = _parsed_args(context)
     _manifest_path, source_dir, manifest = _chapter_bundle(
@@ -2809,7 +3435,8 @@ def _sanitize_handler(context: GraphContext) -> NodeResult:
     # The legacy verifier consumes this canonical reader-audit location.  The
     # upstream semantic artifact points at the immutable draft audit instead,
     # so publication compatibility no longer mutates an upstream contract.
-    _atomic_copy_file(reader_audit_path, _semantic_audit_path(context.output_dir))
+    if not _unit_granularity_active(context.output_dir, manifest):
+        _atomic_copy_file(reader_audit_path, _semantic_audit_path(context.output_dir))
     artifact = _reader_chapters_artifact(context.output_dir)
     return NodeResult(
         outputs={ART_READER_CHAPTERS: artifact},
@@ -2960,10 +3587,13 @@ def _epub_handler(chapter_artifact: str) -> Any:
 
 def _reference_pdf_handler(context: GraphContext) -> NodeResult:
     source_path = _require_source_argument(context)
-    toc_path = _validated_file_from_artifact(
-        context.require(ART_TOC),
-        name=ART_TOC,
-    )
+    if _unit_granularity_active(context.output_dir):
+        toc_path = context.output_dir / "toc.json"
+    else:
+        toc_path = _validated_file_from_artifact(
+            context.require(ART_TOC),
+            name=ART_TOC,
+        )
     output = _publication_target_path(context, ART_REFERENCE_PDF)
     legacy.build_bookmarked_pdf(
         source_path,
@@ -2984,6 +3614,7 @@ def _verify_handler(
     use_fallback_title: bool = False,
     page_artifact: str | None = None,
     report_artifact: str = ART_REPORT,
+    options: BookGraphOptions | None = None,
 ) -> Any:
     service_artifacts = {
         ART_KB: VERIFY_KNOWLEDGE_BASE,
@@ -2999,7 +3630,8 @@ def _verify_handler(
             source_pdf = _require_source_argument(context)
         if page_artifact is not None and page_artifact in declared_inputs:
             _materialize_pages_artifact(context, page_artifact)
-        if ART_TOC in declared_inputs:
+        unit_mode = _unit_granularity_active(context.output_dir)
+        if ART_TOC in declared_inputs and not unit_mode:
             _materialize_toc_artifact(context)
         if ART_READER_CHAPTERS in declared_inputs:
             _publish_reader_bundle_to_canonical(context)
@@ -3023,7 +3655,23 @@ def _verify_handler(
             "word" if report_artifact == ART_WORD_REPORT else "full"
         )
         expected_translation_fingerprint: str | None = None
-        if args.require_translation:
+        if args.require_translation and unit_mode:
+            meta_path = context.output_dir / "semantic" / "translation-meta.json"
+            metadata = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+            if not isinstance(metadata, dict):
+                raise SemanticReconstructionError("translation metadata must be an object")
+            if metadata.get("translation_fingerprint") == "same-language-passthrough":
+                expected_translation_fingerprint = "same-language-passthrough"
+            else:
+                source_language = metadata.get("translation_source_language") or _unit_source_language(
+                    meta_path.with_name("translation-units.jsonl"),
+                    args.translation_source_language,
+                )
+                _profile, identity = _unit_translation_identity(
+                    context, options or BookGraphOptions(), source_language=source_language
+                )
+                expected_translation_fingerprint = str(identity["fingerprint"])
+        elif args.require_translation:
             selected_profiles = _selected_model_profiles(args)
             expected_translation_fingerprint = (
                 legacy.resolve_expected_translation_identity(
@@ -3482,6 +4130,7 @@ def prepare_book_graph(
                 _verify_handler(
                     verification_publications,
                     report_artifact=verification_artifact,
+                    options=options,
                 ),
                 requires=(
                     *import_requirement,
@@ -3602,7 +4251,13 @@ def prepare_book_graph(
             "translate",
             "compile",
         }
-        if include_translation:
+        unit_granularity = options.translation_granularity == "unit"
+        if unit_granularity and include_translation and phase == "translate":
+            raise BookGraphConfigurationError(
+                "unit translation runs inside compile/all; "
+                "phase 'translate' is the page-level compatibility edge"
+            )
+        if include_translation and not unit_granularity:
             add(
                 _node(
                     NODE_TRANSLATE,
@@ -3642,7 +4297,7 @@ def prepare_book_graph(
                 toc_handler = (
                     _toc_outline_handler
                     if options.toc_source == "outline"
-                    else _toc_pipeline_handler(current_pages)
+                    else _toc_pipeline_handler(current_pages, unit_granularity=unit_granularity)
                 )
                 toc_requirements = (
                     (ART_SOURCE, *import_requirement)
@@ -3684,6 +4339,73 @@ def prepare_book_graph(
 
             if phase == "toc":
                 target_artifacts = target_artifacts or {ART_TOC}
+            elif unit_granularity:
+                add(
+                    _node(
+                        NODE_SEMANTIC,
+                        _unit_reconstruct_handler(current_pages, options),
+                        requires=(ART_SOURCE, current_pages, ART_TOC),
+                        provides=(ART_UNIT_SOURCE_CHAPTERS, ART_TRANSLATION_UNITS),
+                        version="1",
+                        fingerprint=_unit_reconstruct_fingerprint(current_pages),
+                        description="Rebuild chapters from raw pages with auditable cross-page stitching.",
+                    )
+                )
+                add(
+                    _node(
+                        NODE_SEMANTIC_REVIEW,
+                        _unit_review_handler,
+                        requires=(ART_UNIT_SOURCE_CHAPTERS, ART_TRANSLATION_UNITS),
+                        provides=(ART_SEMANTIC_REVIEW,),
+                        version="1",
+                        cache=False,
+                        description="Require a publishable semantic review.",
+                    )
+                )
+                apply_requirements = (
+                    ART_UNIT_SOURCE_CHAPTERS, ART_TRANSLATION_UNITS, ART_SEMANTIC_REVIEW,
+                )
+                if include_translation:
+                    add(
+                        _node(
+                            NODE_SEMANTIC_TRANSLATE,
+                            _unit_translate_handler(options),
+                            requires=(ART_TRANSLATION_UNITS, ART_SEMANTIC_REVIEW),
+                            provides=(ART_SEMANTIC_TRANSLATIONS,),
+                            version="1",
+                            cache=False,
+                            description="Translate canonical units using language-specific prompts and a per-unit cache.",
+                        )
+                    )
+                    apply_requirements += (ART_SEMANTIC_TRANSLATIONS,)
+                add(
+                    _node(
+                        NODE_SEMANTIC_APPLY,
+                        _unit_apply_handler(options) if include_translation else _unit_identity_apply_handler,
+                        requires=apply_requirements,
+                        provides=(ART_APPLIED_CHAPTERS,),
+                        version="1",
+                        cache=False,
+                        fingerprint=_unit_apply_fingerprint(options),
+                        description=(
+                            "Validate and atomically commit unit translations."
+                            if include_translation
+                            else "Publish reconstructed source chapters without calling a model."
+                        ),
+                    )
+                )
+                add(
+                    _node(
+                        NODE_REVIEWED_OVERLAY,
+                        _reviewed_overlay_handler,
+                        requires=(ART_APPLIED_CHAPTERS,),
+                        provides=(ART_SEMANTIC_CHAPTERS,),
+                        version="1",
+                        cache=False,
+                        fingerprint=_reviewed_fingerprint,
+                        description="Overlay canonical human-reviewed chapter text.",
+                    )
+                )
             else:
                 add(
                     _node(
@@ -3705,98 +4427,106 @@ def prepare_book_graph(
                     )
                 )
                 add(semantic_spec)
-                add(sanitize_spec)
-                if NODE_KB in selected_publishers:
-                    add(
-                        _node(
-                            NODE_KB,
-                            _knowledge_base_handler,
-                            requires=(ART_SOURCE, ART_READER_CHAPTERS),
-                            provides=(ART_KB,),
-                            version="2",
-                            fingerprint=_publisher_fingerprint("knowledge-base"),
-                            cache_validator=_knowledge_base_is_current,
-                            description=(
-                                "Publish RAG knowledge-base JSONL and retrieval metadata "
-                                "from final chapter text."
-                            ),
-                        )
-                    )
-                if NODE_EPUB in selected_publishers:
-                    add(
-                        _node(
-                            NODE_EPUB,
-                            _epub_handler(ART_READER_CHAPTERS),
-                            requires=(ART_READER_CHAPTERS,),
-                            provides=(ART_EPUB,),
-                            version="2",
-                            fingerprint=_publisher_fingerprint("epub"),
-                            cache_validator=_single_file_is_current,
-                            description="Publish EPUB from final chapter text.",
-                        )
-                    )
-                if NODE_DOCX in selected_publishers:
-                    add(
-                        _node(
-                            NODE_DOCX,
-                            _docx_handler(ART_READER_CHAPTERS),
-                            requires=(ART_READER_CHAPTERS,),
-                            provides=(ART_DOCX,),
-                            version="3",
-                            fingerprint=_publisher_fingerprint("docx"),
-                            cache_validator=_single_file_is_current,
-                            description="Publish Word from final chapter text.",
-                        )
-                    )
-                if NODE_REFERENCE_PDF in selected_publishers:
-                    add(
-                        _node(
-                            NODE_REFERENCE_PDF,
-                            _reference_pdf_handler,
-                            requires=(ART_SOURCE, ART_TOC, *import_requirement),
-                            provides=(ART_REFERENCE_PDF,),
-                            version="1",
-                            fingerprint=_publisher_fingerprint("reference-pdf"),
-                            cache_validator=_single_file_is_current,
-                            description="Publish a visual reference PDF with bookmarks.",
-                        )
-                    )
 
-                if not args.no_verify and verification_node not in disabled:
-                    verify_requirements = {
-                        ART_SOURCE,
-                        ART_SEMANTIC_CHAPTERS,
-                        ART_READER_CHAPTERS,
-                    }
-                    verify_requirements.update({current_pages, ART_TOC})
-                    verify_requirements.update(verification_publications)
-                    add(
-                        _node(
-                            verification_node,
-                            _verify_handler(
-                                verification_publications,
-                                use_fallback_title=True,
-                                page_artifact=current_pages,
-                                report_artifact=verification_artifact,
-                            ),
-                            requires=verify_requirements,
-                            provides=(verification_artifact,),
-                            version="1",
-                            cache=False,
-                            description=(
-                                "Run the deterministic Word publication quality gate."
-                                if word_report_requested
-                                else "Run the deterministic full publication quality gate."
-                            ),
-                        )
+        if phase in {"compile", "all"}:
+            add(sanitize_spec)
+            if NODE_KB in selected_publishers:
+                add(
+                    _node(
+                        NODE_KB,
+                        _knowledge_base_handler,
+                        requires=(ART_SOURCE, ART_READER_CHAPTERS),
+                        provides=(ART_KB,),
+                        version="2",
+                        fingerprint=_publisher_fingerprint("knowledge-base"),
+                        cache_validator=_knowledge_base_is_current,
+                        description=(
+                            "Publish RAG knowledge-base JSONL and retrieval metadata "
+                            "from final chapter text."
+                        ),
                     )
-                    target_artifacts = target_artifacts or {
-                        verification_artifact
-                    }
-                else:
-                    target_artifacts = target_artifacts or {
-                        PUBLISHER_ARTIFACTS[name] for name in selected_publishers
-                    } or {ART_READER_CHAPTERS}
+                )
+            if NODE_EPUB in selected_publishers:
+                add(
+                    _node(
+                        NODE_EPUB,
+                        _epub_handler(ART_READER_CHAPTERS),
+                        requires=(ART_READER_CHAPTERS,),
+                        provides=(ART_EPUB,),
+                        version="2",
+                        fingerprint=_publisher_fingerprint("epub"),
+                        cache_validator=_single_file_is_current,
+                        description="Publish EPUB from final chapter text.",
+                    )
+                )
+            if NODE_DOCX in selected_publishers:
+                add(
+                    _node(
+                        NODE_DOCX,
+                        _docx_handler(ART_READER_CHAPTERS),
+                        requires=(ART_READER_CHAPTERS,),
+                        provides=(ART_DOCX,),
+                        version="3",
+                        fingerprint=_publisher_fingerprint("docx"),
+                        cache_validator=_single_file_is_current,
+                        description="Publish Word from final chapter text.",
+                    )
+                )
+            if NODE_REFERENCE_PDF in selected_publishers:
+                add(
+                    _node(
+                        NODE_REFERENCE_PDF,
+                        _reference_pdf_handler,
+                        requires=(
+                            ART_SOURCE,
+                            ART_TOC,
+                            *((ART_SEMANTIC_CHAPTERS,) if unit_granularity else ()),
+                            *import_requirement,
+                        ),
+                        provides=(ART_REFERENCE_PDF,),
+                        version="1",
+                        fingerprint=_publisher_fingerprint("reference-pdf"),
+                        cache_validator=_single_file_is_current,
+                        description="Publish a visual reference PDF with bookmarks.",
+                    )
+                )
+
+            if not args.no_verify and verification_node not in disabled:
+                verify_requirements = {
+                    ART_SOURCE,
+                    ART_SEMANTIC_CHAPTERS,
+                    ART_READER_CHAPTERS,
+                }
+                verify_requirements.update({current_pages, ART_TOC})
+                verify_requirements.update(verification_publications)
+                add(
+                    _node(
+                        verification_node,
+                        _verify_handler(
+                            verification_publications,
+                            use_fallback_title=True,
+                            page_artifact=current_pages,
+                            report_artifact=verification_artifact,
+                            options=options,
+                        ),
+                        requires=verify_requirements,
+                        provides=(verification_artifact,),
+                        version="1",
+                        cache=False,
+                        description=(
+                            "Run the deterministic Word publication quality gate."
+                            if word_report_requested
+                            else "Run the deterministic full publication quality gate."
+                        ),
+                    )
+                )
+                target_artifacts = target_artifacts or {
+                    verification_artifact
+                }
+            else:
+                target_artifacts = target_artifacts or {
+                    PUBLISHER_ARTIFACTS[name] for name in selected_publishers
+                } or {ART_READER_CHAPTERS}
     else:
         raise BookGraphConfigurationError(f"unsupported phase: {phase}")
 
@@ -3846,6 +4576,7 @@ def prepare_book_graph(
                 _verify_handler(
                     verification_publications,
                     report_artifact=verification_artifact,
+                    options=options,
                 ),
                 requires={
                     *(set(existing_verify.requires) - {"pipeline.argv"}),
@@ -3882,6 +4613,7 @@ def prepare_book_graph(
                     use_fallback_title=True,
                     page_artifact=current_pages,
                     report_artifact=verification_artifact,
+                    options=options,
                 ),
                 requires={
                     ART_SEMANTIC_CHAPTERS,

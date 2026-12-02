@@ -47,8 +47,13 @@ PDF_TARGETS = frozenset(
         "pages.translated",
         "toc.mapped",
         "chapters.markdown",
+        "chapters.unit_source",
+        "chapters.applied",
         "chapters.semantic",
         "chapters.reader",
+        "semantic.translation_units",
+        "semantic.review",
+        "semantic.translations",
         "publication.epub",
         "publication.docx",
         "publication.knowledge_base",
@@ -93,6 +98,7 @@ REPORT_TARGETS = frozenset(
 _BOOLEAN_OPTIONS = frozenset(
     {
         "adopt_existing_output",
+        "allow_boundary_image_pages",
         "force_all",
         "force_legacy",
         "generate_docx",
@@ -141,6 +147,7 @@ _STRING_OPTIONS = frozenset(
         "toc_pages",
         "toc_profile",
         "toc_source",
+        "translation_granularity",
         "translation_profile",
     }
 )
@@ -325,6 +332,10 @@ def _validate_options(options: Mapping[str, Any]) -> None:
         raise RunResolutionError(
             "RunSpec.options.toc_source must be 'pipeline' or 'outline'"
         )
+    if options.get("translation_granularity") not in {None, "page", "unit"}:
+        raise RunResolutionError(
+            "RunSpec.options.translation_granularity must be 'page' or 'unit'"
+        )
 
 
 def _release_profile(spec: RunSpec, targets: tuple[str, ...]) -> str:
@@ -405,8 +416,11 @@ def _graph_request(
     load_dotenv: bool = True,
 ):
     from translation_agent.runtime.translation_agent_api import GraphRunRequest, RunRequest
+    from translation_agent.semantic.semantic_translation_runner import load_glossary
 
     options = dict(spec.options)
+    glossary_path = options.get("glossary")
+    glossary = load_glossary(Path(glossary_path).expanduser()) if glossary_path else {}
     requested_publications = set(targets)
     if requested_publications:
         generate_epub = "publication.epub" in requested_publications
@@ -486,6 +500,12 @@ def _graph_request(
         text_pdf_strip_leading_page_number_offset=options.get(
             "text_pdf_strip_leading_page_number_offset"
         ),
+        text_pdf_allow_boundary_images=bool(options.get("allow_boundary_image_pages", False)),
+        translation_granularity=options.get("translation_granularity"),
+        glossary=glossary,
+        translation_max_chars=int(options.get("translation_max_chars") or 1800),
+        translation_retries=int(options.get("translation_retries") or 3),
+        translation_temperature=float(options.get("translation_temperature") or 0.0),
     )
 
 

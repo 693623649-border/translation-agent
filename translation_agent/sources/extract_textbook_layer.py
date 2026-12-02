@@ -249,6 +249,7 @@ def extract_page_texts(
     *,
     sort: bool = False,
     strip_leading_page_number_offset: int | None = None,
+    allow_boundary_image_pages: bool = False,
 ) -> list[str]:
     """Pre-scan every page and reject mixed image/text or internal text gaps."""
 
@@ -286,11 +287,30 @@ def extract_page_texts(
             boundary_blank_pages.add(page)
         else:
             break
+    boundary_image_pages: dict[int, str] = {}
+    if allow_boundary_image_pages:
+        leading = 1
+        while leading <= len(page_texts) and (leading, "image-only") in missing:
+            boundary_image_pages[leading] = "[封面页]"
+            leading += 1
+        trailing = len(page_texts)
+        while (
+            trailing >= 1
+            and (trailing, "image-only") in missing
+            and trailing not in boundary_image_pages
+        ):
+            boundary_image_pages[trailing] = "[封底页]"
+            trailing -= 1
     failures = [
         (page, kind)
         for page, kind in missing
-        if kind == "image-only" or page not in boundary_blank_pages
+        if kind == "image-only" and page not in boundary_image_pages
+        or kind == "empty-text" and page not in boundary_blank_pages
     ]
+    if allow_boundary_image_pages and not boundary_image_pages:
+        failures = [
+            (page, kind) for page, kind in missing if kind == "image-only"
+        ] or failures
     if missing_pages and len(missing_pages) == len(page_texts):
         failures = list(missing)
     if failures:
@@ -302,10 +322,14 @@ def extract_page_texts(
             "The PDF does not have a complete embedded text layer; no checkpoints "
             f"were written. Missing pages: {preview}{suffix}. Use vision OCR instead."
         )
-    if missing_pages and missing_pages != boundary_blank_pages:
+    if missing_pages and missing_pages != (
+        boundary_blank_pages | set(boundary_image_pages)
+    ):
         raise AssertionError("text-layer blank-page classification is inconsistent")
     for page in boundary_blank_pages:
         page_texts[page - 1] = "[空白页]"
+    for page, marker in boundary_image_pages.items():
+        page_texts[page - 1] = marker
     return page_texts
 
 
@@ -346,6 +370,7 @@ def extract_text_layer(
     reflow: bool = False,
     headings_json: str | Path | None = None,
     strip_leading_page_number_offset: int | None = None,
+    allow_boundary_image_pages: bool = False,
 ) -> tuple[int, int, list[HeadingIssue]]:
     """Extract pages, preserving fresh overlays when source text is unchanged."""
 
@@ -357,6 +382,7 @@ def extract_text_layer(
         pdf_path,
         sort=sort,
         strip_leading_page_number_offset=strip_leading_page_number_offset,
+        allow_boundary_image_pages=allow_boundary_image_pages,
     )
     issues: list[HeadingIssue] = []
     if headings_json is not None:
@@ -398,12 +424,20 @@ def extract_text_layer(
                 notes=(
                     f"{notes}; visually-confirmed-boundary-blank"
                     if text == "[空白页]"
-                    else notes
+                    else (
+                        f"{notes}; visually-confirmed-boundary-image"
+                        if text in {"[封面页]", "[封底页]"}
+                        else notes
+                    )
                 ),
                 ocr_model=(
                     f"{TEXT_LAYER_MODEL}/boundary-blank"
                     if text == "[空白页]"
-                    else TEXT_LAYER_MODEL
+                    else (
+                        f"{TEXT_LAYER_MODEL}/boundary-image"
+                        if text in {"[封面页]", "[封底页]"}
+                        else TEXT_LAYER_MODEL
+                    )
                 ),
             ),
         )

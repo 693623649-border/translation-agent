@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Mapping
 
 from translation_agent.pipeline.book_pipeline import (
     build_parser,
@@ -19,6 +20,7 @@ from translation_agent.pipeline.graph.book import (
     BookGraphConfigurationError,
     BookGraphOptions,
     NODE_PROOFREAD,
+    NODE_SEMANTIC_TRANSLATE,
     NODE_TEXT_EXTRACT,
     NODE_TOC_OUTLINE,
     PreparedBookGraph,
@@ -204,6 +206,12 @@ class GraphRunRequest:
     text_pdf_strip_leading_page_number_offset: int | None = None
     plugin_allowlist: tuple[str, ...] = ()
     load_dotenv: bool = True
+    text_pdf_allow_boundary_images: bool = False
+    translation_granularity: str | None = None
+    glossary: Mapping[str, str] = field(default_factory=dict)
+    translation_max_chars: int = 1800
+    translation_retries: int = 3
+    translation_temperature: float = 0.0
 
     def __post_init__(self) -> None:
         if type(self.load_dotenv) is not bool:
@@ -248,6 +256,17 @@ class GraphRunRequest:
         source_mode = self.source_mode or (
             "text-pdf" if recipe_selects_text_pdf else "scanned-pdf"
         )
+        recipe_selects_unit = bool(
+            recipe is not None and NODE_SEMANTIC_TRANSLATE in recipe.enable
+        )
+        if self.translation_granularity == "page" and recipe_selects_unit:
+            raise BookGraphConfigurationError(
+                "explicit translation_granularity='page' conflicts with Recipe "
+                "enabling core.semantic.translate"
+            )
+        translation_granularity = self.translation_granularity or (
+            "unit" if recipe_selects_unit else "page"
+        )
         return BookGraphOptions(
             load_dotenv=self.load_dotenv,
             include_proofread=(
@@ -267,6 +286,12 @@ class GraphRunRequest:
             text_pdf_strip_leading_page_number_offset=(
                 self.text_pdf_strip_leading_page_number_offset
             ),
+            text_pdf_allow_boundary_images=self.text_pdf_allow_boundary_images,
+            translation_granularity=translation_granularity,
+            glossary=dict(self.glossary),
+            translation_max_chars=self.translation_max_chars,
+            translation_retries=self.translation_retries,
+            translation_temperature=self.translation_temperature,
         )
 
 

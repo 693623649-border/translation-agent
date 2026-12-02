@@ -248,5 +248,57 @@ class SemanticApplyCommitSafetyTests(unittest.TestCase):
                 )
 
 
+class JapaneseResidualValidationTests(unittest.TestCase):
+    def test_copied_japanese_source_is_rejected_as_unchanged(self) -> None:
+        source = "近年では、架空のキャラクターへ惹かれるフィクトセクシュアルについても研究が展開されている。"
+        with self.assertRaisesRegex(SemanticApplyError, "unchanged source text"):
+            semantic_apply.validate_translation_pair(
+                source, source, unit_id="ja-unchanged"
+            )
+
+    def test_hiragana_residual_in_chinese_target_is_rejected(self) -> None:
+        source = (
+            "近年では、架空のキャラクターへ惹かれるフィクトセクシュアルについても、"
+            "フェミニズムやクィアの立場から研究やアクティヴィズムが展開されている。"
+        )
+        translated = (
+            "近年来、关于被虚构角色吸引的虚构性恋，也从女性主义与酷儿的立场"
+            "展开了研究与行动。しかしながら、この問題は依然として"
+            "十分に議論されていない。"
+        )
+        with self.assertRaisesRegex(SemanticApplyError, "hiragana residual"):
+            semantic_apply.validate_translation_pair(
+                source, translated, unit_id="ja-hiragana"
+            )
+
+    def test_abnormal_katakana_residual_is_rejected(self) -> None:
+        source = (
+            "ポストヒューマニズム的パフォーマティヴィティ、ヒューマノジェンダリズム、"
+            "クィア理論、フィクトセクシュアル、対人性愛中心主義を検討する。"
+        )
+        translated = (
+            "中文ポストヒューマニズム的パフォーマティヴィティ、ヒューマノジェンダリズム、"
+            "クィア理論、フィクトセクシュアル、対人性愛中心主義を検討する。"
+        )
+        with self.assertRaisesRegex(SemanticApplyError, "kana residual"):
+            semantic_apply.validate_translation_pair(
+                source, translated, unit_id="ja-katakana"
+            )
+
+    def test_parenthetical_katakana_term_inside_chinese_is_accepted(self) -> None:
+        source = (
+            "本稿はフィクトセクシュアルの概念を手がかりに、"
+            "二次元性愛と対人性愛の差異を検討する。"
+        )
+        translated = (
+            "本文以「虚构性恋」（フィクトセクシュアル）这一概念为线索，"
+            "考察二次元性爱与人际性爱之间的差异，并说明这种差异为何长期被忽视，"
+            "以及它与以女性主义之名进行的跨性别歧视之间的关联。"
+        )
+        semantic_apply.validate_translation_pair(
+            source, translated, unit_id="ja-accepted"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,6 @@
+schema_version = 1
+id = "pdf-unit-publication"
+targets = ["publication.report"]
+enable = ["core.semantic.translate"]
+disable = []
+required_plugins = []

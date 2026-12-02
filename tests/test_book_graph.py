@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -66,8 +67,12 @@ from translation_agent.pipeline.graph.book import (
     NODE_PAGES_LOAD,
     NODE_PROOFREAD,
     NODE_REFERENCE_PDF,
+    NODE_REVIEWED_OVERLAY,
     NODE_SANITIZE,
     NODE_SEMANTIC,
+    NODE_SEMANTIC_APPLY,
+    NODE_SEMANTIC_REVIEW,
+    NODE_SEMANTIC_TRANSLATE,
     NODE_SOURCE,
     NODE_STATUS,
     NODE_TOC_LOAD,
@@ -1597,6 +1602,164 @@ translation_profile = "text"
             verification_service.assert_not_called()
             self.assertTrue(plugin_docx.is_file())
             self.assertFalse((output / "Book.docx").exists())
+
+
+class BookGraphUnitTranslationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.output = self.root / "unit-book"
+        self.calls: list[str] = []
+        renderer = patch(
+            "translation_agent.publication.docx_render_gate.verify_docx_render",
+            return_value={"status": "passed", "metrics": {"page_count": 2}},
+        )
+        renderer.start()
+        self.addCleanup(renderer.stop)
+
+    def _source(self, *, japanese: bool = True) -> Path:
+        path = self.root / "sample.pdf"
+        title = "第一章 はじめに" if japanese else "第一章 引言"
+        font = "japan" if japanese else "china-s"
+        first = (
+            "近年では架空のキャラクターに関する研究が進んでいる。"
+            if japanese else "近年来，有关社会理论的研究又取得了进展。"
+        )
+        before = "その議論は二次元性愛の成立を" if japanese else "这一讨论聚焦于社会理论的"
+        after = "めぐって交わされてきた。" if japanese else "形成及其历史背景。"
+        last = "第二段落はここで完結する。" if japanese else "下一段进一步阐述结论。"
+        with fitz.open() as pdf:
+            page = pdf.new_page()
+            for y, line in ((72, title), (104, first), (136, before)):
+                page.insert_text((70, y), line, fontname=font)
+            page = pdf.new_page()
+            page.insert_text((70, 72), "2 | Gender and Sexuality vol.20")
+            for y, line in ((104, after), (136, last)):
+                page.insert_text((70, y), line, fontname=font)
+            pdf.set_toc([[1, title, 1]])
+            pdf.save(path)
+        return path
+
+    def _mock_translation(self, prompt: str) -> str:
+        self.calls.append(prompt)
+        units = re.findall(r"⟦UNIT:([^:\n]+):START⟧\n(.*?)\n⟦UNIT:\1:END⟧", prompt, re.S)
+        self.assertTrue(units)
+        return "\n\n".join(
+            f"⟦UNIT:{unit_id}:START⟧\n"
+            + ("# 第一章 导言" if source.startswith("# ") else "这是关于这一现象及其历史背景的中文译文。")
+            + f"\n⟦UNIT:{unit_id}:END⟧"
+            for unit_id, source in units
+        )
+
+    def _prepare(self, source: Path, *, translate: bool = True) -> PreparedBookGraph:
+        argv = [str(source), "-o", str(self.output), "--title", "出版示例", "--no-rag-embed"]
+        if translate:
+            argv += ["--translate-non-chinese", "--require-translation"]
+        return prepare_book_graph(
+            argv,
+            options=BookGraphOptions(
+                source_mode="text-pdf",
+                toc_source="outline",
+                translation_granularity="unit",
+                semantic_translation_request=self._mock_translation,
+                semantic_translation_request_fingerprint="test-unit-translator",
+                load_dotenv=False,
+            ),
+        )
+
+    def _read(self, filename: str):
+        return json.loads((self.output / filename).read_text(encoding="utf-8"))
+
+    def _run(self, source: Path, *, translate: bool = True) -> dict:
+        try:
+            self._prepare(source, translate=translate).execute()
+        except NodeExecutionError:
+            if (self.output / "audit" / "release-report.json").is_file():
+                self.assertTrue(
+                    self._read("audit/release-report.json")["release_ready"],
+                    self._read("audit/release-report.json")["errors"],
+                )
+            raise
+        report = self._read("audit/release-report.json")
+        self.assertTrue(report["release_ready"], report["errors"])
+        self.assertEqual(report["metrics"]["passed_check_count"], 14)
+        return {check["id"]: check for check in report["checks"]}
+
+    def test_unit_plan_and_recipe(self) -> None:
+        from translation_agent.runtime.translation_agent_api import GraphRunRequest, RunRequest, prepare_graph
+
+        source = self._source()
+        names = _plan_names(self._prepare(source))
+        self.assertNotIn(NODE_TRANSLATE, names)
+        self.assertNotIn(NODE_COMPILE, names)
+        expected = [NODE_SEMANTIC, NODE_SEMANTIC_REVIEW, NODE_SEMANTIC_TRANSLATE,
+                    NODE_SEMANTIC_APPLY, NODE_REVIEWED_OVERLAY, NODE_SANITIZE]
+        self.assertEqual([name for name in names if name in expected], expected)
+        for publisher in (NODE_KB, NODE_EPUB, NODE_DOCX, NODE_REFERENCE_PDF):
+            dependency = NODE_REVIEWED_OVERLAY if publisher == NODE_REFERENCE_PDF else NODE_SANITIZE
+            self.assertLess(names.index(dependency), names.index(publisher))
+            self.assertLess(names.index(publisher), names.index(NODE_VERIFY))
+
+        recipe = Path(__file__).resolve().parents[1] / "recipes" / "pdf-unit-publication.toml"
+        request = RunRequest(output_dir=self.output, input_pdf=source, translate_non_chinese=True)
+        prepared = prepare_graph(GraphRunRequest(request, recipe=recipe, source_mode="text-pdf"))
+        self.assertIn(NODE_SEMANTIC_TRANSLATE, _plan_names(prepared))
+        with self.assertRaisesRegex(BookGraphConfigurationError, "conflicts with Recipe"):
+            prepare_graph(GraphRunRequest(request, recipe=recipe, translation_granularity="page"))
+
+    def test_japanese_full_publication_and_cached_rerun(self) -> None:
+        source = self._source()
+        checks = self._run(source)
+        self.assertEqual(checks["checkpoints.complete"]["metrics"]["translation_granularity"], "unit")
+        audit = self._read("audit/semantic-reconstruction.json")
+        raw_audit = self.output / "audit" / "semantic-reconstruction.json"
+        first_bytes = raw_audit.read_bytes()
+        self.assertGreaterEqual(audit["stitch_count"], 1)
+        self.assertIn("Gender and Sexuality", str(audit["stripped_headers"]))
+        translated = self._read("audit/semantic-translation.json")
+        self.assertEqual(translated["upstream_reconstruction"]["sha256"], hashlib.sha256(first_bytes).hexdigest())
+        self.assertEqual(self._read("toc.json")["entries"][0]["title"], "第一章 导言")
+        self.assertIn("成立をめぐって", "".join(self.calls))
+        calls = len(self.calls)
+        self.assertGreater(calls, 0)
+        self._run(source)
+        meta = self._read("semantic/translation-meta.json")
+        self.assertEqual(len(self.calls), calls)
+        self.assertEqual(meta["translation_calls"], 0)
+        self.assertGreater(meta["translation_batch_count"], 0)
+        self.assertEqual(meta["translation_cache_hits"], meta["translation_batch_count"])
+        self.assertEqual(raw_audit.read_bytes(), first_bytes)
+
+    def test_reviewed_override_and_removal_restore_translated_title(self) -> None:
+        source = self._source()
+        self._run(source)
+        candidate = self.output / "reviewed_chapters" / "outline-0001.md"
+        candidate.parent.mkdir(exist_ok=True)
+        reviewed = "# 审定标题\n\n审定正文。\n".encode("utf-8")
+        candidate.write_bytes(reviewed)
+        checks = self._run(source)
+        chapter = self._read("chapters.json")[0]
+        self.assertEqual(checks["reviewed.exact"]["metrics"]["exact_match_count"], 1)
+        self.assertTrue(chapter["reviewed_override"])
+        self.assertEqual((self.output / "chapters" / chapter["filename"]).read_bytes(), reviewed)
+        self.assertEqual(self._read("toc.json")["entries"][0]["title"], "审定标题")
+        candidate.unlink()
+        self._run(source)
+        self.assertFalse(self._read("chapters.json")[0]["reviewed_override"])
+        self.assertEqual(self._read("toc.json")["entries"][0]["title"], "第一章 导言")
+
+    def test_chinese_publication_does_not_call_translation_model(self) -> None:
+        source = self._source(japanese=False)
+        without_translate = self._prepare(source, translate=False)
+        self.assertNotIn(NODE_SEMANTIC_TRANSLATE, _plan_names(without_translate))
+        self._run(source, translate=False)
+        self.assertFalse((self.output / "audit" / "semantic-translation.json").exists())
+        self._run(source)
+        metadata = self._read("semantic/translation-meta.json")
+        self.assertEqual(metadata["translation_fingerprint"], "same-language-passthrough")
+        self.assertEqual(metadata["translation_calls"], 0)
+        self.assertEqual(self.calls, [])
 
 
 class BookGraphExecutionTests(unittest.TestCase):

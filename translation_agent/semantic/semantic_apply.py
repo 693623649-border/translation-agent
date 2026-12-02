@@ -46,6 +46,8 @@ from translation_agent.runtime.digests import sha256_bytes
 TRANSLATION_SET_SCHEMA_VERSION = SEMANTIC_SCHEMA_VERSION
 _CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _LATIN = re.compile(r"[A-Za-z]")
+_HIRAGANA = re.compile(r"[\u3040-\u309f]")
+_KANA = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
 _LINK = re.compile(
     r"!?\[(?P<label>[^\]\n]*)\]\((?P<target>[^)\s]+)(?:\s+[\"'][^)]*[\"'])?\)"
 )
@@ -413,14 +415,31 @@ def _validate_target_language(
     *,
     unit_id: str,
     target_language: str,
+    allow_same_language_passthrough: bool = False,
 ) -> None:
     # Every heuristic below judges prose: inline markup (``<span id="...">``,
     # anchor targets) carries latin letters that are not translation content.
     normalized_source = " ".join(_prose_text(source).casefold().split())
     normalized_translation = " ".join(_prose_text(translated).casefold().split())
+    if allow_same_language_passthrough:
+        if target_language not in {"简体中文", "中文", "zh-CN", "zh-Hans"}:
+            raise SemanticApplyError("same-language passthrough requires a Chinese target")
+        if translated != source:
+            raise SemanticApplyError(f"same-language passthrough modified source text: {unit_id}")
+        _validate_japanese_residual(
+            normalized_source, normalized_translation,
+            unit_id=unit_id, target_language=target_language,
+        )
+        return
     source_latin = len(_LATIN.findall(normalized_source))
     if source_latin >= 4 and normalized_source == normalized_translation:
         raise SemanticApplyError(f"translated unit is unchanged source text: {unit_id}")
+    _validate_japanese_residual(
+        normalized_source,
+        normalized_translation,
+        unit_id=unit_id,
+        target_language=target_language,
+    )
     if source_latin < 8 or target_language not in {"简体中文", "中文", "zh-CN", "zh-Hans"}:
         return
 
@@ -445,6 +464,48 @@ def _validate_target_language(
         raise SemanticApplyError(f"translated unit has abnormal English residual: {unit_id}")
 
 
+def _validate_japanese_residual(
+    normalized_source: str,
+    normalized_translation: str,
+    *,
+    unit_id: str,
+    target_language: str,
+) -> None:
+    if target_language not in {"简体中文", "中文", "zh-CN", "zh-Hans"}:
+        return
+    source_kana = len(_KANA.findall(normalized_source))
+    if source_kana < 4:
+        return
+    translated_kana = len(_KANA.findall(normalized_translation))
+    if source_kana >= 4 and normalized_source == normalized_translation:
+        raise SemanticApplyError(f"translated unit is unchanged source text: {unit_id}")
+    if source_kana < 8:
+        return
+    cjk_count = len(_CJK.findall(normalized_translation))
+    if cjk_count == 0:
+        raise SemanticApplyError(
+            f"translated unit has no target-language coverage: {unit_id}"
+        )
+    hiragana = len(_HIRAGANA.findall(normalized_translation))
+    if hiragana >= 4:
+        raise SemanticApplyError(
+            f"translated unit has Japanese hiragana residual: {unit_id}"
+        )
+    if not translated_kana:
+        return
+    similarity = SequenceMatcher(
+        None,
+        normalized_source,
+        normalized_translation,
+        autojunk=False,
+    ).ratio()
+    kana_share = translated_kana / max(1, len(normalized_translation))
+    if translated_kana >= 12 and kana_share >= 0.25 and similarity >= 0.50:
+        raise SemanticApplyError(
+            f"translated unit has abnormal Japanese kana residual: {unit_id}"
+        )
+
+
 def _validate_pair_structure(
     source: str,
     translated: str,
@@ -452,6 +513,7 @@ def _validate_pair_structure(
     unit_id: str,
     target_language: str,
     glossary: Mapping[str, str],
+    allow_same_language_passthrough: bool = False,
 ) -> None:
     if not translated.strip():
         raise SemanticApplyError(f"translated_markdown is empty: {unit_id}")
@@ -478,6 +540,7 @@ def _validate_pair_structure(
         translated,
         unit_id=unit_id,
         target_language=target_language,
+        allow_same_language_passthrough=allow_same_language_passthrough,
     )
     source_folded = source.casefold()
     for source_term, target_term in glossary.items():
@@ -494,6 +557,7 @@ def validate_translation_pair(
     unit_id: str,
     target_language: str = "简体中文",
     glossary: Mapping[str, str] | None = None,
+    allow_same_language_passthrough: bool = False,
 ) -> None:
     """Validate one model response using the same checks as final apply."""
 
@@ -503,6 +567,7 @@ def validate_translation_pair(
         unit_id=unit_id,
         target_language=target_language,
         glossary=glossary or {},
+        allow_same_language_passthrough=allow_same_language_passthrough,
     )
 
 
@@ -512,6 +577,7 @@ def validate_translation_set(
     *,
     target_language: str = "简体中文",
     glossary: Mapping[str, str] | None = None,
+    allow_same_language_passthrough: bool = False,
 ) -> ValidatedTranslationSet:
     """Validate a complete, ordered, source-hash-bound translation set."""
 
@@ -587,13 +653,15 @@ def validate_translation_set(
         translated_markdown = translated.get("translated_markdown")
         if not isinstance(translated_markdown, str):
             raise SemanticApplyError(f"translated_markdown is missing: {unit_id}")
-        translated_markdown = translated_markdown.strip()
+        if not allow_same_language_passthrough:
+            translated_markdown = translated_markdown.strip()
         validate_translation_pair(
             source_markdown,
             translated_markdown,
             unit_id=unit_id,
             target_language=target_language,
             glossary=glossary,
+            allow_same_language_passthrough=allow_same_language_passthrough,
         )
         validated.append(
             ValidatedTranslationUnit(
@@ -797,6 +865,8 @@ def apply_translation_transaction(
     contract_mode: str,
     target_language: str = "简体中文",
     glossary: Mapping[str, str] | None = None,
+    translation_metadata: Mapping[str, Any] | None = None,
+    allow_same_language_passthrough: bool = False,
 ) -> dict[str, Any]:
     """Validate, stage and transactionally commit a complete translation."""
 
@@ -824,6 +894,7 @@ def apply_translation_transaction(
         translated_units,
         target_language=target_language,
         glossary=glossary,
+        allow_same_language_passthrough=allow_same_language_passthrough,
     )
     by_chapter = validation.by_chapter()
 
@@ -938,6 +1009,7 @@ def apply_translation_transaction(
                 "sha256": translation_input_sha256,
                 "unit_count": len(translated_units),
             },
+            "translation_metadata": dict(translation_metadata or {}),
             "review_resolution": review_resolution,
             "effective_semantic_bundle": effective_bundle,
             "summary": {

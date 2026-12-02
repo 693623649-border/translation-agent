@@ -1,64 +1,42 @@
 # 三入口文档语义 DAG
 
-本文件定义影印 PDF、EPUB 和带文本层 PDF 的三入口处理契约。三个入口可以有
-不同的提取实现；发布器不得直接读取 OCR 页、PDF 文本块或 EPUB XHTML。当前
-可执行实现已经共享章节语义、发布清洗和验证门，但仍有两种翻译粒度；目标架构
-再把三者收敛为同一种 `document.semantic.source` 后进行单元级翻译。
+本文定义影印 PDF、EPUB 和带文本层 PDF 的三个入口。提取实现各自独立；文字出版器
+只读取章节阅读层，不直接读取 OCR 页、PDF 文本块或 EPUB XHTML。两类 PDF 默认
+保留既有页级流程，也可显式启用单元级翻译，与 EPUB 共用翻译单元契约、翻译 runner
+和事务回填校验。EPUB 仍使用自己的阅读层与发布报告。
 
-> 当前代码中的 `core.chapters.compile` 是**语义重建前的章节草稿组装**，不是出版编译。
-> 它必须先于 `core.reconstruct.semantic`。为消除歧义，新接口和日志将这一职责
-> 称为 `core.chapters.assemble_draft`；真正的 EPUB/DOCX 编译只发生在语义验收
-> 和发布清洗之后。
+`core.chapters.compile` 在 PDF 页级兼容路径中负责组装章节草稿，不是出版编译；
+单元级路径由 `core.reconstruct.semantic` 直接从源页和目录构建草稿与翻译单元。
 
 ## 当前可执行依赖图
 
 ```mermaid
 flowchart LR
-    subgraph S["入口一：影印 PDF"]
-        S1["core.source.inspect"] --> S2["core.pages.ocr"]
-        S2 --> SP["可选 core.pages.proofread"]
-        SP --> ST["可选 core.pages.translate"]
-    end
-
-    subgraph E["入口二：EPUB first-class Graph"]
-        E1["core.source.epub.inspect"] --> E2["core.reconstruct.epub_semantic"]
-        E2 --> ER["core.semantic.review"]
-        E2 --> E3["可选 core.semantic.translate"]
-        E3 --> E4["core.semantic.apply"]
-        ER --> E4
-        ER --> EN["不翻译：core.semantic.materialize_reader"]
-    end
-
-    subgraph P["入口三：带文本层 PDF"]
-        P1["core.source.inspect"] --> P2["core.pages.text_extract"]
-        P2 --> PT["可选 core.pages.translate"]
-    end
-
-    ST --> TOC["toc.resolve / toc.from_outline"]
-    PT --> TOC
-    TOC --> DRAFT["core.chapters.compile"]
-    DRAFT --> SEM["core.reconstruct.semantic"]
-    E4 --> EREADER["chapters.reader"]
-    EN --> EREADER
-    SEM --> SAN["core.publication.sanitize"]
-    SAN --> PUB["EPUB / DOCX / KB"]
-    PUB --> VERIFY["publication.word_report / publication.report"]
-    EREADER --> EPUBPUB["core.publish.epub / core.publish.docx"]
-    EPUBPUB --> EPUBVERIFY["core.publication.verify.epub\npublication.epub_report"]
-    S1 -. "源 PDF + TOC 视觉旁路" .-> REFPDF["reference PDF"]
-    P1 -. "源 PDF + TOC 视觉旁路" .-> REFPDF
-    REFPDF --> VERIFY
+    S["影印 PDF：OCR／可选校勘"] --> P["源页和映射目录"]
+    T["带文本层 PDF：文本提取"] --> P
+    P -->|"默认：逐页兼容"| L["可选逐页翻译 → 章节草稿 → 语义核验"]
+    P -->|"显式启用：单元级"| R["跨页重构和去页眉"]
+    R --> Q["语义审查"]
+    Q --> U["可选单元翻译 → 事务回填"]
+    Q -->|"不翻译"| I["原文直通"]
+    U --> O["人工审定覆盖"]
+    I --> O
+    L --> C["阅读层清洗"]
+    O --> C
+    C --> W["EPUB／DOCX／知识库"]
+    O -->|"单元级：采用最终章节标题"| B["保留原页的带目录 PDF"]
+    P -. "页级：采用映射目录" .-> B
+    W --> V["PDF 发布验收"]
+    B --> V
+    E["EPUB：ZIP／OPF 与 XHTML 语义提取"] --> EQ["语义审查"]
+    EQ --> ET["可选单元翻译和回填／原文直通"]
+    ET --> EP["EPUB 阅读层与出版物"] --> EV["EPUB 原生验收"]
 ```
 
-这张图是现在可以执行的事实：影印 PDF 和带文本层 PDF 在页层可选翻译；EPUB
-不再由产品层串接 adapter，而是从源 ZIP 到 native report 全程运行真实 Graph
-节点。它直接产生 immutable semantic bundle、canonical translation units 和唯一
-reader bundle，不绕行 `core.chapters.load`。带文本层 PDF 不含
-`core.pages.ocr`；来源类型必须显式选择，不会自动猜测或静默回退。
-`reference PDF` 是保留原始页面的视觉旁路，只读取源 PDF 与 TOC，并与语义
-出版物一起进入最终 verifier；它不是由 reader Markdown 重新排版的文字出版物。
+带文本层 PDF 不运行 OCR。参考 PDF 保留原页面，只为它写入书签，不使用章节
+Markdown 重新排版。单元模式先完成翻译和人工审定，再将最终标题同步给书签。
 
-## 目标统一依赖图
+## 进一步统一的目标（未完全实现）
 
 ```mermaid
 flowchart LR
@@ -181,10 +159,36 @@ translation-agent publish          -o OUTPUT [--format epub|docx]
 translation-agent status           -o OUTPUT
 ```
 
-`run` 是完整产品动作；其余命令是可审查、可恢复的兼容细粒度动作。PDF 的现行
-翻译仍由 Graph 内的页级节点完成，EPUB 使用 canonical translation-unit 节点；两者
-计划中的 `executor` 都是 `graph`。单独 `publish` 命令仍是兼容草稿工具，不运行
-native report，不等价于完整 `run`。
+`run` 是完整产品动作；其余命令是可审查、可恢复的兼容细粒度动作。PDF 与 EPUB
+计划中的 `executor` 都是 `graph`。单独 `publish` 仍是兼容草稿工具，不等价于
+执行包含发布验收的完整 `run`。
+
+### PDF 单元级翻译
+
+```bash
+# 保留现有默认：逐页翻译。新任务可先只看单元级计划。
+translation-agent plan book.pdf -o outputs/book-unit --source-mode text-pdf \
+  --translation-granularity unit --toc-source outline
+
+# 正式翻译与发布（两类 PDF 均可使用此 recipe，章节目录来源可另选）
+translation-agent run book.pdf -o outputs/book-unit --source-mode text-pdf \
+  --recipe recipes/pdf-unit-publication.toml --toc-source outline --config pipeline.toml
+
+# 已是目标语言的原文发布；允许纯图像封面、封底，不接受缺少文字层的中间页
+translation-agent run book.pdf -o outputs/book-original --source-mode text-pdf \
+  --translation-granularity unit --toc-source outline --allow-boundary-image-pages \
+  --no-translate --no-rag-embed
+```
+
+`--translation-granularity unit` 适用于两类 PDF 的 `all`／`compile`，不是单独
+`--phase translate` 的逐页节点。兼容默认仍是 `page`，已有书不自动迁移；试运行用
+新的输出目录。扫描件沿用本地 OCR 配置；需要翻译时，macOS 的文本模型由已配置的
+`group/general` 提供。已有 PDF 书签或手工目录不需要目录模型。确定性重构、审查门、
+回填、阅读层清洗及发布验收不增加模型调用；人工审定稿不被模型改写。
+
+单元模式保留源页覆盖验收和独立源审计，译文验收从逐页覆写切换到单元级证据。译文
+缓存按翻译语义身份与源单元复用。回填与人工审定的最终标题同步到 PDF 书签；源目录
+仍单独留存。简体中文同语种直通不会调用翻译模型。
 
 `translate` 的模型结果仍必须经过共享 `semantic_apply` 复验后才能写入章节。正式
 Word 的 PDF Graph 目标仍是 `publication.word_report`，不能以裸
@@ -326,17 +330,10 @@ token，翻译后逐 token 对账；例如 `158n.5` 不得被不一致地改成 
 
 ## 迁移约束
 
-带文本层 PDF 已通过显式 `--source-mode text-pdf` 接入现有 PDF Graph：
-`core.pages.text_extract` 产出的 PageRecord 会固定声明
-`ocr_model=text-layer/pymupdf-v1`，随后使用既有页级翻译、目录与章节编译节点。
-该兼容路径不会调用 OCR，也不会自动猜测来源类型。独立
-`translation_agent/sources/born_digital_pdf_import.py` 与 EPUB importer 已生成相同 canonical 语义翻译单元；
-未来让 PDF Graph 也采用已注册的 `core.semantic.translate` 单元级 Provider 时，
-可以替换这条页级
-翻译兼容边而不改变下游 semantic/sanitize/publisher 契约。
+带文本层 PDF 继续使用显式 `--source-mode text-pdf`；该入口不自动切换到 OCR。
+先对新输出目录做单元级验收，不用覆盖既有书来试验。显式使用 `page` 与启用单元
+翻译的 recipe 冲突时，计划阶段报错，不静默改用另一条路径。
 
-这里的“统一”指三个入口共享语义、清洗、发布与验证不变量；当前可执行实现仍有
-两种翻译粒度：Graph 的 PDF 兼容边是 page-level translation，EPUB 与独立 PDF
-importer 使用 `translation-units.jsonl`。`core.semantic.translate` 已在 EPUB Graph
-注册；将 PDF Graph 也切换为同一单元级 Provider 仍是下一步，不能把 EPUB 节点的
-存在误写成三入口翻译实现已经完全统一。
+影印 PDF、带文本层 PDF 的单元模式与 EPUB 已共用标准翻译单元、翻译 runner 和
+回填事务。源语义重构和发布报告仍由各自的入口负责；不能把共享翻译能力当作
+几何双栏排序或 PDF 上标—脚注恢复已在完整 Graph 中实现。

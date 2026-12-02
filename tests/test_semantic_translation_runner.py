@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from http.client import RemoteDisconnected
 import io
 import json
 import re
@@ -357,6 +358,39 @@ class SemanticTranslationRunnerTests(unittest.TestCase):
             self.assertNotEqual(one["cache_key"], two["cache_key"])
 
 
+class SemanticStreamingTransportTests(unittest.TestCase):
+    def _request(self):
+        return build_openai_chat_request(
+            api_key="offline-test", base_url="https://offline.invalid/v1",
+            model="offline", timeout=1, stream=True,
+        )
+
+    def test_sse_assembles_content_without_reasoning_or_metadata(self) -> None:
+        events = [
+            {"choices": [{"delta": {"reasoning_content": "不应写入译文"}}]},
+            {"choices": [{"delta": {"content": "跨页"}}]},
+            {"choices": [{"delta": {"content": "译文。"}}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": {"completion_tokens": 4}},
+        ]
+        raw = "\n\n".join(f"data: {json.dumps(event)}" for event in events) + "\n\ndata: [DONE]\n\n"
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(raw.encode())) as urlopen:
+            self.assertEqual(self._request()("hello"), "跨页译文。")
+            self.assertIs(json.loads(urlopen.call_args.args[0].data)["stream"], True)
+
+    def test_premature_end_is_a_retryable_transport_error(self) -> None:
+        raw = b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(raw)):
+            with self.assertRaises(SemanticRequestError) as caught:
+                self._request()("hello")
+        self.assertTrue(caught.exception.retryable)
+
+    def test_streaming_client_accepts_json_gateway_fallback(self) -> None:
+        envelope = {"choices": [{"message": {"content": "完整译文。"}}]}
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(envelope, indent=2).encode())):
+            self.assertEqual(self._request()("hello"), "完整译文。")
+
+
 class SemanticRequestRecoveryTests(unittest.TestCase):
     def _units(self, root: Path, chapters: str = "ab") -> Path:
         path = root / "units.jsonl"
@@ -419,6 +453,26 @@ class SemanticRequestRecoveryTests(unittest.TestCase):
                 self.assertTrue(caught.exception.retryable)
                 self.assertEqual(calls, [8, 8, 8])
                 self.assertEqual(sleep.call_count, 2)
+
+    def test_remote_disconnect_retries_the_same_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            units = self._units(root, "a")
+            attempts = []
+
+            def urlopen(request, **kwargs):
+                ids = self._ids(request)
+                attempts.append(ids)
+                if len(attempts) == 1:
+                    raise RemoteDisconnected("connection closed")
+                return self._response(ids)
+
+            with patch("urllib.request.urlopen", side_effect=urlopen), patch("time.sleep") as sleep:
+                result = translate_units(units, root / "out.jsonl", request=self._request(), concurrency=1)
+            self.assertEqual(result["unit_count"], 8)
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(attempts[0], attempts[1])
+            sleep.assert_called_once()
 
     def test_transient_http_error_recovers_in_same_batch(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -580,6 +634,163 @@ class OpenAICompatibleTransportTests(unittest.TestCase):
         omitted = self._capture("omit")
         self.assertNotIn("thinking", omitted)
         self.assertNotIn("reasoning_effort", omitted)
+
+
+class SourceLanguageContractTests(unittest.TestCase):
+    def test_normalize_and_detect_source_language(self) -> None:
+        from translation_agent.semantic import semantic_translation_runner as runner
+
+        self.assertEqual(runner.normalize_source_language(None), "auto")
+        self.assertEqual(runner.normalize_source_language("日本語"), "ja")
+        self.assertEqual(runner.normalize_source_language("English"), "en")
+        self.assertEqual(runner.normalize_source_language("简体中文"), "zh")
+        self.assertEqual(
+            runner.detect_units_source_language(
+                [_unit("j-u1", "j", 1, "近年では、架空のキャラクターへ惹かれる研究が展開されている。")]
+            ),
+            "ja",
+        )
+        self.assertEqual(
+            runner.detect_units_source_language(
+                [_unit("z-u1", "z", 1, "本章论证少数政治直接挑战那些建立在同一性之上的政治模型。")]
+            ),
+            "zh",
+        )
+        self.assertEqual(
+            runner.detect_units_source_language(
+                [_unit("e-u1", "e", 1, "This chapter argues that minor politics resists identity.")]
+            ),
+            "en",
+        )
+
+    def test_japanese_prompt_keeps_english_contract_intact(self) -> None:
+        from translation_agent.semantic import semantic_translation_runner as runner
+
+        english_prompt, _ = build_prompt(
+            [_unit("e-u1", "e", 1, "Body.")],
+            target_language="简体中文",
+            glossary={},
+        )
+        self.assertIn("英文图书", english_prompt)
+        self.assertEqual(
+            runner.prompt_contract_sha256_for_language("en"),
+            runner.PROMPT_CONTRACT_SHA256,
+        )
+        japanese_prompt, _ = build_prompt(
+            [_unit("j-u1", "j", 1, "本文の段落です。")],
+            target_language="简体中文",
+            glossary={},
+            source_language="ja",
+        )
+        self.assertIn("日文图书", japanese_prompt)
+        self.assertNotEqual(
+            runner.prompt_contract_sha256_for_language("ja"),
+            runner.PROMPT_CONTRACT_SHA256,
+        )
+
+    def test_unit_cache_survives_rebatching_and_route_name_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            units = root / "units.jsonl"
+            records = [
+                _unit(f"c-u{index}", "c", index, f"Paragraph number {index}.")
+                for index in range(1, 5)
+            ]
+            units.write_text(
+                "".join(json.dumps(record) + "\n" for record in records),
+                encoding="utf-8",
+            )
+            calls: list[str] = []
+
+            def request(prompt: str) -> str:
+                calls.append(prompt)
+                bodies = []
+                for record in records:
+                    marker = f"⟦UNIT:{record['id']}:START⟧"
+                    if marker in prompt:
+                        bodies.append(
+                            f"{marker}\n第{record['sequence']}段译文内容。\n"
+                            f"⟦UNIT:{record['id']}:END⟧"
+                        )
+                return "\n\n".join(bodies)
+
+            first = translate_units(
+                units,
+                root / "one.jsonl",
+                cache_dir=root / "cache",
+                request=request,
+                model="group/general",
+                provider="magpie",
+                max_chars=10_000,
+            )
+            self.assertEqual(first["cache_hits"], 0)
+            self.assertTrue((root / "cache" / "units").is_dir())
+
+            second_calls: list[str] = []
+
+            def second_request(prompt: str) -> str:
+                second_calls.append(prompt)
+                raise AssertionError("per-unit cache should have covered this batch")
+
+            second = translate_units(
+                units,
+                root / "two.jsonl",
+                cache_dir=root / "cache",
+                request=second_request,
+                model="group/general",
+                provider="magpie",
+                max_chars=1_000,
+            )
+            self.assertEqual(second_calls, [])
+            self.assertGreaterEqual(second["cache_hits"], 1)
+            rows = [
+                json.loads(line)
+                for line in (root / "two.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual([row["sequence"] for row in rows], [1, 2, 3, 4])
+
+    def test_loopback_endpoint_bypasses_system_proxy(self) -> None:
+        captured: dict[str, object] = {}
+
+        class _Response:
+            def __enter__(self) -> "_Response":
+                return self
+
+            def __exit__(self, *exc_info: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return json.dumps(
+                    {"choices": [{"message": {"content": "译文"}}]}
+                ).encode("utf-8")
+
+        class _Opener:
+            def open(self, request, timeout=None):
+                captured["opener"] = True
+                captured["timeout"] = timeout
+                return _Response()
+
+        def fake_build_opener(*handlers):
+            captured["handlers"] = handlers
+            return _Opener()
+
+        with patch(
+            "translation_agent.semantic.semantic_translation_runner.urllib.request.build_opener",
+            side_effect=fake_build_opener,
+        ), patch(
+            "translation_agent.semantic.semantic_translation_runner.urllib.request.urlopen",
+            side_effect=AssertionError("loopback must not use urlopen"),
+        ):
+            request = build_openai_chat_request(
+                api_key="test-key",
+                base_url="http://127.0.0.1:3425/v1",
+                model="group/general",
+                timeout=30,
+            )
+            self.assertEqual(request("prompt"), "译文")
+
+        self.assertTrue(captured.get("opener"))
 
 
 if __name__ == "__main__":

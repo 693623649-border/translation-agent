@@ -85,6 +85,8 @@ def _spec_from_args(args: argparse.Namespace) -> RunSpec:
             "toc_source": args.toc_source,
             "text_pdf_sort": args.text_pdf_sort,
             "text_pdf_reflow": args.text_pdf_reflow,
+            "allow_boundary_image_pages": args.allow_boundary_image_pages,
+            "translation_granularity": args.translation_granularity,
             "translation_profile": args.translation_profile,
             "glossary": str(args.glossary) if args.glossary else None,
         },
@@ -451,6 +453,16 @@ def _add_spec_arguments(parser: argparse.ArgumentParser, *, source: bool = True)
     parser.add_argument("--toc-source", choices=("pipeline", "outline"), default="pipeline")
     parser.add_argument("--text-pdf-sort", action="store_true")
     parser.add_argument("--text-pdf-reflow", action="store_true")
+    parser.add_argument(
+        "--allow-boundary-image-pages",
+        action="store_true",
+        help="allow image-only cover/back-cover pages at the boundaries of a text PDF",
+    )
+    parser.add_argument(
+        "--translation-granularity",
+        choices=("page", "unit"),
+        help="PDF translation mode: page by default; unit stitches across page breaks before translation",
+    )
     embedding = parser.add_mutually_exclusive_group()
     embedding.add_argument("--rag-embed", dest="rag_embed", action="store_true")
     embedding.add_argument("--no-rag-embed", dest="rag_embed", action="store_false")

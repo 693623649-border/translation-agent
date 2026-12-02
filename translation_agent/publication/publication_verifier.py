@@ -1060,6 +1060,21 @@ def _check_checkpoints(context: _VerificationContext) -> dict[str, Any]:
     translation_required_pages: list[int] = []
     stale_translation_pages: list[int] = []
     non_chinese_languages = {"ja", "en", "ko", "ru", "other"}
+
+    unit_translation, unit_issues = _verified_unit_translation_evidence(
+        context.output_dir
+    )
+    issues.extend(unit_issues)
+    unit_fingerprint: str | None = None
+    unit_count = 0
+    if unit_translation is not None:
+        unit_count = int(
+            (unit_translation.get("summary") or {}).get("translation_unit_count") or 0
+        )
+        metadata = unit_translation.get("translation_metadata")
+        if isinstance(metadata, dict):
+            unit_fingerprint = metadata.get("translation_fingerprint") or None
+
     for page_number, payload in sorted(records.items()):
         text = str(payload.get("text") or "")
         effective_text = text
@@ -1082,6 +1097,8 @@ def _check_checkpoints(context: _VerificationContext) -> dict[str, Any]:
         ):
             continue
         translation_required_pages.append(page_number)
+        if unit_translation is not None:
+            continue
         fresh = bool(
             str(payload.get("translated_text") or "").strip()
             and payload.get("translation_source_sha256")
@@ -1114,16 +1131,49 @@ def _check_checkpoints(context: _VerificationContext) -> dict[str, Any]:
             )
         )
 
+    if unit_translation is not None:
+        if context.require_translation and not unit_count:
+            issues.append(
+                _issue(
+                    "unit_translation_empty",
+                    "单元级翻译审计存在，但没有记录任何翻译单元。",
+                    path=context.output_dir / "audit" / "semantic-translation.json",
+                )
+            )
+        if (
+            context.require_translation
+            and context.expected_translation_fingerprint
+            and unit_fingerprint
+            and unit_fingerprint != context.expected_translation_fingerprint
+        ):
+            issues.append(
+                _issue(
+                    "unit_translation_fingerprint_stale",
+                    "单元级翻译来源指纹与本次要求的翻译身份不一致。",
+                    path=context.output_dir / "audit" / "semantic-translation.json",
+                    expected=context.expected_translation_fingerprint,
+                    actual=unit_fingerprint,
+                )
+            )
+
     return _result(
-        "逐页 OCR 覆盖完整，所有应译页均有新鲜译文。"
-        if not issues
-        else "逐页 OCR 或译文检查点不完整。",
+        "逐页 OCR 覆盖完整，翻译由单元级审计闭环。"
+        if unit_translation is not None and not issues
+        else (
+            "逐页 OCR 覆盖完整，所有应译页均有新鲜译文。"
+            if not issues
+            else "逐页 OCR 或译文检查点不完整。"
+        ),
         metrics={
             "expected_page_count": expected_page_count,
             "checkpoint_page_count": len(records),
             "translation_required": context.require_translation,
             "translation_required_page_count": len(translation_required_pages),
             "translated_page_count": translated_page_count,
+            "translation_granularity": (
+                "unit" if unit_translation is not None else "page"
+            ),
+            "translated_unit_count": unit_count,
         },
         issues=issues,
         warnings=warnings,
@@ -1791,6 +1841,138 @@ def _check_reviewed_exact(context: _VerificationContext) -> dict[str, Any]:
     )
 
 
+def _verified_unit_translation_evidence(
+    output_dir: Path,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    audit_path = output_dir / "audit" / "semantic-translation.json"
+    if not audit_path.is_file():
+        return None, []
+    issues: list[dict[str, Any]] = []
+    try:
+        payload = json.loads(audit_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+        return None, [
+            _issue(
+                "unit_translation_audit_invalid",
+                "单元级翻译审计不可解析。",
+                path=audit_path,
+                error=str(exc),
+            )
+        ]
+    if not isinstance(payload, dict):
+        return None, [
+            _issue(
+                "unit_translation_audit_invalid",
+                "单元级翻译审计根节点必须是对象。",
+                path=audit_path,
+            )
+        ]
+    if payload.get("status") != "passed" or payload.get("release_blocked") is True:
+        issues.append(
+            _issue(
+                "unit_translation_blocked",
+                "单元级翻译审计没有以通过状态记录。",
+                path=audit_path,
+                status=payload.get("status"),
+                release_blocked=payload.get("release_blocked"),
+            )
+        )
+    upstream = payload.get("upstream_reconstruction")
+    reconstruction_path = output_dir / "audit" / "semantic-reconstruction.json"
+    reconstruction_sha256 = (
+        sha256_file(reconstruction_path) if reconstruction_path.is_file() else None
+    )
+    if not isinstance(upstream, dict) or not upstream.get("sha256"):
+        issues.append(
+            _issue(
+                "unit_translation_provenance_missing",
+                "单元级翻译审计缺少上游语义重建溯源。",
+                path=audit_path,
+            )
+        )
+    elif reconstruction_sha256 is None or upstream["sha256"] != reconstruction_sha256:
+        issues.append(
+            _issue(
+                "unit_translation_provenance_stale",
+                "单元级翻译审计与当前语义重建审计不一致。",
+                path=audit_path,
+                expected=reconstruction_sha256,
+                actual=upstream.get("sha256"),
+            )
+        )
+
+    units_path = output_dir / "semantic" / "translation-units.jsonl"
+    translations_path = output_dir / "semantic" / "translations.jsonl"
+    unit_count = 0
+    if not units_path.is_file():
+        issues.append(
+            _issue(
+                "unit_translation_units_missing",
+                "单元级翻译缺少规范翻译单元文件。",
+                path=units_path,
+            )
+        )
+    else:
+        unit_count = sum(
+            1
+            for line in units_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+    if not translations_path.is_file():
+        issues.append(
+            _issue(
+                "unit_translation_output_missing",
+                "单元级翻译缺少译文输出文件。",
+                path=translations_path,
+            )
+        )
+    else:
+        translation_input = payload.get("translation_input")
+        expected_sha256 = (
+            translation_input.get("sha256")
+            if isinstance(translation_input, dict)
+            else None
+        )
+        if expected_sha256 and sha256_file(translations_path) != expected_sha256:
+            issues.append(
+                _issue(
+                    "unit_translation_output_changed",
+                    "译文输出文件在翻译审计之后被改动。",
+                    path=translations_path,
+                )
+            )
+        recorded_units = (
+            translation_input.get("unit_count")
+            if isinstance(translation_input, dict)
+            else None
+        )
+        if isinstance(recorded_units, int) and recorded_units != unit_count:
+            issues.append(
+                _issue(
+                    "unit_translation_unit_count_mismatch",
+                    "译文审计记录的单元数与当前单元文件不一致。",
+                    path=units_path,
+                    expected=recorded_units,
+                    actual=unit_count,
+                )
+            )
+
+    summary = payload.get("summary")
+    if isinstance(summary, dict):
+        recorded_total = summary.get("translation_unit_count")
+        if isinstance(recorded_total, int) and unit_count and recorded_total != unit_count:
+            issues.append(
+                _issue(
+                    "unit_translation_summary_count_mismatch",
+                    "译文审计汇总的单元数与单元文件数量不一致。",
+                    path=audit_path,
+                    expected=recorded_total,
+                    actual=unit_count,
+                )
+            )
+    return payload, issues
+
+
 def _check_semantics(context: _VerificationContext) -> dict[str, Any]:
     """Validate the stable semantic-footnote layer before any publisher gate."""
 
@@ -1912,6 +2094,39 @@ def _check_semantics(context: _VerificationContext) -> dict[str, Any]:
 
     raw_chapters = audit_payload.get("chapters")
     audit_chapters = raw_chapters if isinstance(raw_chapters, list) else []
+    unit_mode = bool(
+        (output_dir_audit := context.output_dir / "audit" / "semantic-translation.json").is_file()
+        or audit_payload.get("contract_mode") == "pdf-semantic-units-v1"
+    )
+    if unit_mode:
+        if output_dir_audit.is_file():
+            _unit_payload, unit_issues = _verified_unit_translation_evidence(
+                context.output_dir
+            )
+            issues.extend(unit_issues)
+        reader_audit_path = (
+            context.output_dir / ".pipeline_graph" / "reader-semantic-audit.json"
+        )
+        for candidate in (
+            reader_audit_path,
+            context.output_dir / "audit" / "semantic-translation.json",
+        ):
+            if not candidate.is_file():
+                continue
+            try:
+                candidate_payload = json.loads(
+                    candidate.read_text(encoding="utf-8")
+                )
+            except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                continue
+            candidate_chapters = (
+                candidate_payload.get("chapters")
+                if isinstance(candidate_payload, dict)
+                else None
+            )
+            if isinstance(candidate_chapters, list) and candidate_chapters:
+                audit_chapters = candidate_chapters
+                break
     audit_by_id: dict[str, dict[str, Any]] = {}
     duplicate_audit_ids: list[str] = []
     for raw in audit_chapters:
