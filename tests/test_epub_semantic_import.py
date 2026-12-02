@@ -256,6 +256,71 @@ class EpubSemanticImportTests(unittest.TestCase):
             )
             self.assertTrue(report["release_ready"], report["errors"])
 
+    def test_image_only_spine_uses_alt_or_fallback_without_altering_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "book.epub"
+            output = root / "output"
+            _write_image_epub(source)
+            with zipfile.ZipFile(source) as archive:
+                members = {name: archive.read(name) for name in archive.namelist()}
+            members["OEBPS/nav.xhtml"] = members["OEBPS/nav.xhtml"].replace(b">One<", b"><")
+            members["OEBPS/content.opf"] = members["OEBPS/content.opf"].replace(
+                b"</manifest>",
+                b'<item id="c2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>'
+                b'<item id="img" href="image/title_page.jpg" media-type="image/jpeg"/></manifest>',
+            ).replace(b"</spine>", b'<itemref idref="c2"/></spine>')
+            members["OEBPS/image/title_page.jpg"] = members.pop("images/cover.jpg")
+            for number, alt in [(1, "书名页"), (2, "")]:
+                members[f"OEBPS/chapter{number}.xhtml"] = (
+                    '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+                    f'<p><img src="image/title_page.jpg" alt="{alt}"/></p></body></html>'
+                ).encode()
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("mimetype", members.pop("mimetype"), compress_type=zipfile.ZIP_STORED)
+                for name, value in members.items():
+                    archive.writestr(name, value)
+
+            result = import_epub(source, output)
+            manifest = json.loads((output / "chapters.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual([item["title"] for item in manifest], ["书名页", "chapter2"])
+            for entry, alt in zip(manifest, ["书名页", ""]):
+                text = (output / "chapters" / entry["filename"]).read_text(encoding="utf-8")
+                self.assertIn(f"![{alt}](../images/title_page.jpg)", text)
+            artifact = output / "Image_Book.epub"
+            build_epub(artifact, output / "chapters", manifest, book_title="Image Book", language="zh")
+            report = verify_epub_publication(
+                output, source_epub=source, artifact_path=artifact,
+                target_language="zh", require_translation=False,
+            )
+            self.assertTrue(report["release_ready"], report["errors"])
+
+    def test_ruby_renders_base_text_without_reading_or_parentheses(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "book.epub"
+            output = root / "output"
+            _write_epub(source)
+            with zipfile.ZipFile(source) as archive:
+                members = {name: archive.read(name) for name in archive.namelist()}
+            members["OEBPS/chapter1.xhtml"] = (
+                '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>序章</h1><p>'
+                '登場人物：<ruby><rb>昭</rb><rp>（</rp><rt>てる</rt><rp>）</rp>'
+                '<rb>夫</rb><rt>お</rt></ruby>。次の段落へ。'
+                '</p></body></html>'
+            ).encode()
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("mimetype", members.pop("mimetype"), compress_type=zipfile.ZIP_STORED)
+                for name, value in members.items():
+                    archive.writestr(name, value)
+
+            result = import_epub(source, output)
+            manifest = json.loads((output / "chapters.json").read_text(encoding="utf-8"))
+            text = (output / "chapters" / manifest[0]["filename"]).read_text(encoding="utf-8")
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual(text, "# 序章\n\n登場人物：昭夫。次の段落へ。\n")
+
     def test_superscript_note_backlinks_keep_fragment_targets(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

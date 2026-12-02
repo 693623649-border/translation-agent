@@ -385,6 +385,22 @@ class SemanticStreamingTransportTests(unittest.TestCase):
                 self._request()("hello")
         self.assertTrue(caught.exception.retryable)
 
+    def test_stream_error_events_distinguish_transient_and_permanent_failures(self) -> None:
+        cases = (
+            ({"code": 503, "message": "upstream busy"}, True, 503),
+            ({"message": "temporary timeout"}, True, None),
+            ({"code": 401, "type": "authentication_error", "message": "bad key"}, False, 401),
+        )
+        for error, retryable, status in cases:
+            with self.subTest(error=error):
+                raw = f"data: {json.dumps({'error': error})}\n\n".encode()
+                with patch("urllib.request.urlopen", return_value=io.BytesIO(raw)):
+                    with self.assertRaises(SemanticRequestError) as caught:
+                        self._request()("hello")
+                self.assertIs(caught.exception.retryable, retryable)
+                self.assertEqual(caught.exception.status_code, status)
+                self.assertIn(error["message"], str(caught.exception))
+
     def test_streaming_client_accepts_json_gateway_fallback(self) -> None:
         envelope = {"choices": [{"message": {"content": "完整译文。"}}]}
         with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(envelope, indent=2).encode())):

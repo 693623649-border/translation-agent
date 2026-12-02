@@ -848,8 +848,29 @@ def _read_chat_payload(response: Any, *, stream: bool) -> Any:
         if not data:
             continue
         event = json.loads(data)
-        if not isinstance(event, dict) or event.get("error"):
-            raise SemanticRequestError("OpenAI-compatible stream returned an error event", retryable=False)
+        if not isinstance(event, dict):
+            raise SemanticRequestError("OpenAI-compatible stream returned an invalid event", retryable=True)
+        error = event.get("error")
+        if error:
+            code = error.get("code") if isinstance(error, dict) else None
+            status = error.get("status") if isinstance(error, dict) else None
+            raw_status = code if code is not None else status
+            status_code = (
+                raw_status if isinstance(raw_status, int)
+                else int(raw_status) if isinstance(raw_status, str) and raw_status.isdigit()
+                else None
+            )
+            error_type = str(error.get("type") or "").casefold() if isinstance(error, dict) else ""
+            permanent_type = error_type in {"authentication_error", "permission_error", "invalid_request_error"}
+            retryable = not permanent_type and (
+                status_code is None or status_code in (408, 409, 425, 429) or 500 <= status_code < 600
+            )
+            detail = str(error.get("message") or error)[:400] if isinstance(error, dict) else str(error)[:400]
+            raise SemanticRequestError(
+                f"OpenAI-compatible stream returned an error event: {detail}",
+                retryable=retryable,
+                status_code=status_code,
+            )
         choices = event.get("choices")
         if not isinstance(choices, list) or not choices:
             continue

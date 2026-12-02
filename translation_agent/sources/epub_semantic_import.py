@@ -646,7 +646,7 @@ class _XhtmlRenderer:
         def anchored(value: str) -> str:
             return f"{anchor}{value}" if anchor else value
 
-        if tag in {"script", "style"}:
+        if tag in {"script", "style", "rt", "rp"}:
             return ""
         if element in self.legacy_suppressed_links:
             return ""
@@ -875,7 +875,12 @@ def _document_title(markdown: str, *, navigation: str, fallback: str) -> str:
         "",
     )
     if first_block and len(first_block) <= 120:
-        return re.sub(r"[*_`]+", "", first_block).strip() or fallback
+        plain = re.sub(r"!\[([^\]]*)\]\([^)\s]+\)", r"\1", first_block)
+        plain = re.sub(r"\[([^\]]+)\]\([^)\s]+\)", r"\1", plain)
+        plain = re.sub(r"<[^>]+>", "", plain)
+        cleaned = html.unescape(re.sub(r"[*_`]+", "", plain)).strip()
+        if cleaned:
+            return cleaned
     return fallback
 
 

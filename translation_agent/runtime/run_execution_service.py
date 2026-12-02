@@ -754,6 +754,7 @@ class RunExecutionService:
                         thinking=thinking,
                         temperature=temperature,
                         max_tokens=max_tokens,
+                        stream=True,
                     )
                 return cached_request(prompt)
 
