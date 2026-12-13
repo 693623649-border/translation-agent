@@ -230,6 +230,16 @@ def _command_evaluate(args: argparse.Namespace, stdout: TextIO) -> int:
     return 0
 
 
+def _command_ingest_pdf(args: argparse.Namespace, stdout: TextIO) -> int:
+    from translation_agent.knowledge.pdf_ingest import ingest_pdf
+    from translation_agent.semantic.semantic_translation_runner import load_glossary
+    payload = ingest_pdf(args.source, args.output, title=args.title, author=args.author, mode=args.ocr,
+        target=args.target, config=args.config, profile=args.translation_profile, model=args.model,
+        glossary=load_glossary(args.glossary), workers=args.concurrency, plan=args.plan, keep_local=args.keep_local)
+    _json_line(payload, stdout)
+    return 0
+
+
 def _command_register(args: argparse.Namespace, stdout: TextIO) -> int:
     knowledge_base_path = _knowledge_base_path(args.path)
     initialize_rag_manifest(knowledge_base_path)
@@ -478,6 +488,22 @@ def build_parser() -> argparse.ArgumentParser:
         description="Register, inspect, retrieve, and derive RAG knowledge bases.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    ingest = subparsers.add_parser("ingest-pdf", help="Recognize, translate, audit and register a PDF with both Word editions")
+    ingest.add_argument("source", type=Path)
+    ingest.add_argument("-o", "--output", required=True, type=Path, help="Dedicated directory for this book")
+    ingest.add_argument("--title", default="")
+    ingest.add_argument("--author", default="")
+    ingest.add_argument("--ocr", choices=("visual", "hybrid"), default="visual",
+                        help="Run PaddleOCR-VL on every nonblank page (default). Hybrid trusts the PDF text layer on pages that pass checks")
+    ingest.add_argument("--config", type=Path)
+    ingest.add_argument("--translation-profile")
+    ingest.add_argument("--model", help="Translation model on the configured gateway")
+    ingest.add_argument("--glossary", type=Path)
+    ingest.add_argument("--concurrency", type=int)
+    ingest.add_argument("--target", choices=("cloud", "local"), default="cloud")
+    ingest.add_argument("--plan", action="store_true", help="Inspect routes or compare local receipt without network or writes")
+    ingest.add_argument("--keep-local", action="store_true")
+    ingest.set_defaults(func=_command_ingest_pdf)
 
     provider = argparse.ArgumentParser(add_help=False)
     provider.add_argument("--api-key-env", default="ZHIPU_API_KEY")
