@@ -26,7 +26,13 @@ jobs:
         run: translation-agent-repo-guard
       - name: Compile source
         run: python -m compileall -q .
+      - name: Install the Word renderer and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer fontconfig fonts-noto-cjk
       - name: Run unit tests
+        env:
+          DOCX_RENDER_FONTCONFIG: /etc/fonts/fonts.conf
         run: python -m unittest discover -s tests -v
       - name: Build wheel and source distribution
         run: python -m build

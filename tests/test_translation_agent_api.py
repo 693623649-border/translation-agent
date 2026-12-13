@@ -339,11 +339,16 @@ class TranslationAgentApiTests(unittest.TestCase):
     def test_status_request_does_not_require_source_pdf(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
-            with patch("translation_agent.runtime.translation_agent_api.main", return_value=0) as mocked:
+            with (
+                patch("translation_agent.runtime.translation_agent_api.main", return_value=0) as mocked,
+                patch("translation_agent.pipeline.book_pipeline.paddle_local_available", return_value=False),
+                patch("translation_agent.pipeline.book_pipeline.paddle_native_available", return_value=False),
+            ):
                 result = run_book(
                     RunRequest(output_dir=output, phase="status")
                 )
         self.assertTrue(result.ok)
+        self.assertIsNone(result.status["ocr_pages_profile_fresh"])
         argv = mocked.call_args.args[0]
         self.assertEqual(argv[:4], ["--output-dir", str(output), "--phase", "status"])
 

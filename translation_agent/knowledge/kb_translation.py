@@ -289,9 +289,12 @@ def _protect(text: str) -> tuple[str, tuple[str, ...]]:
 
 
 def _restore(text: str, tokens: Sequence[str]) -> str:
-    from translation_agent.semantic.semantic_translation_runner import restore_tokens
+    from translation_agent.semantic.semantic_translation_runner import SemanticOutputError, restore_tokens
 
-    return restore_tokens(text, tokens)
+    try:
+        return restore_tokens(text, tokens)
+    except SemanticOutputError as error:
+        raise KbTranslationError(str(error)) from error
 
 
 def _build_prompt(segments: Sequence[str]) -> str:
@@ -346,6 +349,9 @@ def translate_texts(
     *,
     batch_chars: int = 8000,
     concurrency: int = 8,
+    cache_dir: Path | None = None,
+    cache_identity: str = "",
+    validate: Callable[[str, str], None] | None = None,
 ) -> list[str]:
     """Translate texts 1:1, batching on character budget.
 
@@ -393,30 +399,53 @@ def translate_texts(
             output.append(_restore(segment, tokens))
         return output
 
-    def run(batch: list[str]) -> list[str]:
+    def request(batch: list[str]) -> list[str]:
         last: KbTranslationError
         for _attempt in range(_BATCH_ATTEMPTS):
             try:
                 output = run_batch(batch)
+                if validate:
+                    for original, translation in zip(batch, output, strict=True):
+                        validate(original, translation)
             except KbTranslationError as exc:
                 last = exc
                 continue
-            if len(batch) > 1 and all(
-                produced.strip() == source.strip()
-                for produced, source in zip(output, batch, strict=True)
-            ):
-                # A batch made up entirely of quotations comes back untouched:
-                # the model reads a run of citations as material to preserve.
-                # Ask again one segment at a time, where each reads as content.
+            if not validate and len(batch) > 1 and all(produced.strip() == source.strip() for produced, source in zip(output, batch, strict=True)):
                 return [segment for single in batch for segment in run_batch([single])]
             return output
-        if len(batch) == 1:
-            # A single segment cannot be degraded further, but it has already
-            # been retried; surface the marker contract failure.
-            raise last
-        # One flaky response must not fail a whole book: retry the batch as
-        # single-segment calls, where the marker contract is trivially met.
+        if len(batch) == 1: raise last
+        if validate:
+            middle = len(batch) // 2
+            return run(batch[:middle]) + run(batch[middle:])
         return [segment for single in batch for segment in run_batch([single])]
+
+    def run(batch: list[str]) -> list[str]:
+        if cache_dir is None:
+            return request(batch)
+        if not cache_identity:
+            raise ValueError("Translation cache requires a model and prompt identity")
+        from translation_agent.pipeline.book_pipeline import write_json
+        key = hashlib.sha256(json.dumps([VERSION, cache_identity, _SYSTEM_PROMPT, _build_prompt(batch)],
+                                        ensure_ascii=False).encode()).hexdigest()
+        path = cache_dir / f"{key}.json"
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                values = data.get("translations") if isinstance(data, dict) else None
+                if (isinstance(values, list) and len(values) == len(batch)
+                        and all(isinstance(value, str) and value.strip() for value in values)
+                        and data.get("sha256") == hashlib.sha256(
+                            json.dumps([key, values], ensure_ascii=False).encode()).hexdigest()):
+                    if validate:
+                        for original, value in zip(batch, values, strict=True):
+                            validate(original, value)
+                    return values
+            except (json.JSONDecodeError, UnicodeDecodeError, KbTranslationError):
+                pass
+        values = request(batch)
+        checksum = hashlib.sha256(json.dumps([key, values], ensure_ascii=False).encode()).hexdigest()
+        write_json(path, {"translations": values, "sha256": checksum})
+        return values
 
     if len(batches) <= 1 or concurrency == 1:
         translated_pieces = [segment for batch in batches for segment in run(batch)]

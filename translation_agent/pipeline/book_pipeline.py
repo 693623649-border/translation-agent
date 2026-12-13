@@ -6528,6 +6528,8 @@ def resolve_ocr_backend_name(
         return "paddleocr-local", "auto: local PaddleOCR GPU deployment detected"
     if paddle_native_available(args, ocr_profile):
         return "paddleocr-native", "auto: native PaddleOCR CPU models detected"
+    if getattr(args, "phase", None) == "status":
+        return "auto", "status: no OCR backend detected"
     raise ValueError(
         "No OCR backend is available: configure an ocr_profile with adapter "
         "openai-vision, or install a local PaddleOCR engine / tesseract."

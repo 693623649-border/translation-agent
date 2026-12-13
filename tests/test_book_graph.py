@@ -4584,6 +4584,8 @@ translation_profile = "translation"
                     str(output),
                     "--phase",
                     "ocr",
+                    "--ocr-backend",
+                    "tesseract",
                 ]
             )
             with patch("translation_agent.pipeline.graph.book.legacy._main_unlocked", return_value=7):
@@ -4610,6 +4612,8 @@ translation_profile = "translation"
                     str(output),
                     "--phase",
                     "ocr",
+                    "--ocr-backend",
+                    "tesseract",
                 ]
             )
             with patch(
