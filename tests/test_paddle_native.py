@@ -37,9 +37,10 @@ class NativeOCRTests(unittest.TestCase):
         self.image = self.root / 'page.png'
         Image.new('RGB', (2200, 3000), 'white').save(self.image)
 
-    def backend(self):
+    def backend(self, **overrides):
+        options = replace(self.options, **overrides)
         with patch('translation_agent.ocr.paddle_native.readiness', return_value=(True, 'ready')):
-            return PaddleNativeOCR(self.options, model_id=model_identity(self.options))
+            return PaddleNativeOCR(options, model_id=model_identity(options))
 
     def test_readiness_checks_dependencies_and_complete_models_without_importing(self):
         with patch('translation_agent.ocr.paddle_native.importlib.util.find_spec', return_value=None):
@@ -163,8 +164,7 @@ class NativeOCRTests(unittest.TestCase):
         page.paste((255, 0, 0), (300, 0, 343, 400))  # body glyphs of the dotted line
         page.paste((0, 0, 255), (345, 0, 360, 400))  # emphasis dots on its right
         page.save(self.image)
-        backend = PaddleNativeOCR(replace(self.options, reading_direction='vertical'),
-                                  model_id='test')
+        backend = self.backend(reading_direction='vertical')
         backend._engine = engine
         backend._process_lock = object()
         text = backend.ocr_image(self.image)[0]
